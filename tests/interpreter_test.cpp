@@ -117,3 +117,36 @@ TEST_CASE("wrong member name reports location")
 		CHECK(e.message().find("Expected identify x") != std::string::npos);
 	}
 }
+
+TEST_CASE("designated skip middle members")
+{
+	Inner inner{};
+	ezcfg::Interpreter itp("{ .y = 8 }", false);
+	itp.parse(inner);
+	CHECK(inner.x == 0);
+	CHECK(inner.y == 8);
+}
+
+TEST_CASE("positional aggregate init")
+{
+	Inner inner{};
+	ezcfg::Interpreter itp("{ 4 }", false);
+	itp.parse(inner);
+	CHECK(inner.x == 4);
+	CHECK(inner.y == 9);
+}
+
+struct Arr
+{
+	int v[3];
+};
+
+TEST_CASE("partial array init")
+{
+	Arr a{};
+	ezcfg::Interpreter itp("{ .v = {1, 2} }", false);
+	itp.parse(a);
+	CHECK(a.v[0] == 1);
+	CHECK(a.v[1] == 2);
+	CHECK(a.v[2] == 0);
+}

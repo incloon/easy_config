@@ -11,6 +11,7 @@
 #include <meta>
 
 #include <string>
+#include <string_view>
 #include <array>
 #include <vector>
 #include <deque>
@@ -223,7 +224,8 @@ namespace ezcfg
 
 			for (size_t i = 0; i < raw.size(); ++i)
 				string[i] = raw[i];
-			string[raw.size()] = 0;
+			for (size_t i = raw.size(); i < n; ++i)
+				string[i] = 0;
 
 			lex.match(Token::STR);
 		}
@@ -246,13 +248,18 @@ namespace ezcfg
 		template<typename T, size_t n>
 		void characterStreamToString(T(&string)[n])
 		{
-			parseArithmeticCell(string[0]);
-			for (size_t i = 1; i < n; i++)
+			size_t i = 0;
+			parseArithmeticCell(string[i++]);
+			while (lex.getToken() == Token::COMMA)
 			{
-				lex.match(Token::COMMA);
-				parseArithmeticCell(string[i]);
+				if (lex.next() == Token::R_BRACE)
+					break;
+				if (i >= n)
+					lex.syntaxError("too many array elements");
+				parseArithmeticCell(string[i++]);
 			}
-			lex.option(Token::COMMA);
+			for (; i < n; ++i)
+				string[i] = 0;
 		}
 
 		template<typename T>
@@ -266,9 +273,15 @@ namespace ezcfg
 					lex.option(Token::COMMA);
 				}
 				else if (lex.getToken() != Token::R_BRACE)
+					characterStreamToString(string);
+				else if constexpr (std::is_array_v<std::remove_cvref_t<T>>)
 				{
-                    characterStreamToString(string);
+					using A = std::remove_cvref_t<T>;
+					for (size_t i = 0; i < std::extent_v<A>; ++i)
+						string[i] = 0;
 				}
+				else
+					string.clear();
 				lex.match(Token::R_BRACE);
 			}
 			else if (lex.getToken() == Token::STR)
@@ -283,14 +296,22 @@ namespace ezcfg
 			static_assert(n, "Array size shouldn't be zero!");
 
 			lex.match(Token::L_BRACE);
-			parserDispatcher(array[0]);
-			for (size_t i = 1; i < n; i++)
+			size_t i = 0;
+			if (lex.getToken() != Token::R_BRACE)
 			{
-				lex.match(Token::COMMA);
-				parserDispatcher(array[i]);
+				parserDispatcher(array[i++]);
+				while (lex.getToken() == Token::COMMA)
+				{
+					if (lex.next() == Token::R_BRACE)
+						break;
+					if (i >= n)
+						lex.syntaxError("too many array elements");
+					parserDispatcher(array[i++]);
+				}
 			}
-			lex.option(Token::COMMA);
 			lex.match(Token::R_BRACE);
+			for (; i < n; ++i)
+				value_init(array[i]);
 		}
 
 		template<typename CellT, typename T>
@@ -402,17 +423,46 @@ namespace ezcfg
 			return std::define_static_string(std::meta::identifier_of(nth_member<T, I>()));
 		}
 
-		template <class T>
-		static consteval std::size_t last_mandatory_index()
+		template <class T, std::size_t I>
+		static consteval bool member_has_dmi()
 		{
-			auto members = std::meta::nonstatic_data_members_of(^^T, reflection_access());
-			std::size_t last = static_cast<std::size_t>(-1);
-			for (std::size_t i = 0; i < members.size(); ++i)
+			return std::meta::has_default_member_initializer(nth_member<T, I>());
+		}
+
+		template <class T, std::size_t From, std::size_t... Js>
+		static constexpr bool name_in_pack(std::string_view name, std::index_sequence<Js...>)
+		{
+			return ((name == std::string_view(member_name<T, From + Js>())) || ...);
+		}
+
+		template <class T, std::size_t I>
+		static constexpr bool name_is_later_member(std::string_view name)
+		{
+			constexpr std::size_t N = member_count<T>();
+			if constexpr (I + 1 >= N)
+				return false;
+			else
+				return name_in_pack<T, I + 1>(name, std::make_index_sequence<N - I - 1>{});
+		}
+
+		template <class U>
+		void value_init(U& x)
+		{
+			if constexpr (std::is_array_v<U>)
 			{
-				if (!std::meta::has_default_member_initializer(members[i]))
-					last = i;
+				for (auto& e : x)
+					value_init(e);
 			}
-			return last;
+			else
+				x = U{};
+		}
+
+		template <class T, std::size_t I>
+		void omit_member(T& data)
+		{
+			constexpr auto member = nth_member<T, I>();
+			if constexpr (!member_has_dmi<T, I>())
+				value_init(data.[:member:]);
 		}
 
 		template <class T>
@@ -420,7 +470,6 @@ namespace ezcfg
 		void parserDispatcher(T& data)
 		{
 			constexpr std::size_t N = member_count<T>();
-			constexpr std::size_t last = last_mandatory_index<T>();
 			static constexpr auto indices = [] {
 				std::array<std::size_t, N> a{};
 				for (std::size_t i = 0; i < N; ++i)
@@ -430,37 +479,79 @@ namespace ezcfg
 
 			lex.match(Token::L_BRACE);
 
-			bool matched = true;
+			if (lex.getToken() != Token::DOT)
+			{
+				bool done = false;
+				template for (constexpr auto I : indices)
+				{
+					constexpr auto member = nth_member<T, I>();
+					if (done || lex.getToken() == Token::R_BRACE)
+					{
+						omit_member<T, I>(data);
+						done = true;
+					}
+					else
+					{
+						parserDispatcher(data.[:member:]);
+						lex.option(Token::COMMA);
+					}
+				}
+				lex.match(Token::R_BRACE);
+				return;
+			}
+
+			std::string pending;
+			bool has_pending = false;
+			bool rest_omitted = false;
 
 			template for (constexpr auto I : indices)
 			{
 				constexpr auto member = nth_member<T, I>();
-				constexpr bool mandatory = last != static_cast<std::size_t>(-1) && I <= last;
 
-				if constexpr (mandatory)
+				if (rest_omitted)
 				{
-					lex.match(Token::DOT);
-					lex.matchID(member_name<T, I>());
-					lex.option(Token::EQU);
-					parserDispatcher(data.[:member:]);
-					if constexpr (I < last)
-						lex.match(Token::COMMA);
-					else
-						lex.option(Token::COMMA);
+					omit_member<T, I>(data);
 				}
-				else if (matched)
+				else
 				{
-					if (lex.getToken() == Token::DOT)
+					std::string id;
+					if (has_pending)
 					{
-						lex.match(Token::DOT);
-						lex.matchID(member_name<T, I>());
-						lex.option(Token::EQU);
-						parserDispatcher(data.[:member:]);
-						if (lex.getToken() == Token::COMMA)
-							lex.match(Token::COMMA);
+						id = std::move(pending);
+						has_pending = false;
+					}
+					else if (lex.getToken() == Token::R_BRACE)
+					{
+						omit_member<T, I>(data);
+						rest_omitted = true;
 					}
 					else
-						matched = false;
+					{
+						lex.match(Token::DOT);
+						if (lex.getToken() != Token::ID)
+							lex.syntaxError(std::string("Expected identify ") + member_name<T, I>());
+						id = lex.getTokenText();
+						lex.next();
+					}
+
+					if (!rest_omitted)
+					{
+						if (id == member_name<T, I>())
+						{
+							if (lex.getToken() != Token::L_BRACE)
+								lex.match(Token::EQU);
+							parserDispatcher(data.[:member:]);
+							lex.option(Token::COMMA);
+						}
+						else if (name_is_later_member<T, I>(id))
+						{
+							omit_member<T, I>(data);
+							pending = std::move(id);
+							has_pending = true;
+						}
+						else
+							lex.syntaxError(std::string("Expected identify ") + member_name<T, I>());
+					}
 				}
 			}
 
