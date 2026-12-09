@@ -429,22 +429,6 @@ namespace ezcfg
 			return std::meta::has_default_member_initializer(nth_member<T, I>());
 		}
 
-		template <class T, std::size_t From, std::size_t... Js>
-		static constexpr bool name_in_pack(std::string_view name, std::index_sequence<Js...>)
-		{
-			return ((name == std::string_view(member_name<T, From + Js>())) || ...);
-		}
-
-		template <class T, std::size_t I>
-		static constexpr bool name_is_later_member(std::string_view name)
-		{
-			constexpr std::size_t N = member_count<T>();
-			if constexpr (I + 1 >= N)
-				return false;
-			else
-				return name_in_pack<T, I + 1>(name, std::make_index_sequence<N - I - 1>{});
-		}
-
 		template <class U>
 		void value_init(U& x)
 		{
@@ -478,83 +462,42 @@ namespace ezcfg
 			}();
 
 			lex.match(Token::L_BRACE);
-
-			if (lex.getToken() != Token::DOT)
-			{
-				bool done = false;
-				template for (constexpr auto I : indices)
-				{
-					constexpr auto member = nth_member<T, I>();
-					if (done || lex.getToken() == Token::R_BRACE)
-					{
-						omit_member<T, I>(data);
-						done = true;
-					}
-					else
-					{
-						parserDispatcher(data.[:member:]);
-						lex.option(Token::COMMA);
-					}
-				}
-				lex.match(Token::R_BRACE);
-				return;
-			}
-
-			std::string pending;
-			bool has_pending = false;
-			bool rest_omitted = false;
+			const bool designated = lex.option(Token::DOT);
+			if (designated && lex.getToken() != Token::ID)
+				lex.syntaxError("Expected member name after '.'");
 
 			template for (constexpr auto I : indices)
 			{
-				constexpr auto member = nth_member<T, I>();
-
-				if (rest_omitted)
+				if (lex.getToken() == Token::R_BRACE ||
+					(designated && lex.getTokenText() != member_name<T, I>()))
 				{
 					omit_member<T, I>(data);
 				}
 				else
 				{
-					std::string id;
-					if (has_pending)
+					constexpr auto member = nth_member<T, I>();
+					if (designated)
 					{
-						id = std::move(pending);
-						has_pending = false;
-					}
-					else if (lex.getToken() == Token::R_BRACE)
-					{
-						omit_member<T, I>(data);
-						rest_omitted = true;
-					}
-					else
-					{
-						lex.match(Token::DOT);
-						if (lex.getToken() != Token::ID)
-							lex.syntaxError(std::string("Expected identify ") + member_name<T, I>());
-						id = lex.getTokenText();
 						lex.next();
+						if (lex.getToken() != Token::L_BRACE)
+							lex.match(Token::EQU);
 					}
-
-					if (!rest_omitted)
+					parserDispatcher(data.[:member:]);
+					if (lex.getToken() != Token::R_BRACE)
 					{
-						if (id == member_name<T, I>())
+						lex.match(Token::COMMA);
+						if (designated && lex.getToken() != Token::R_BRACE)
 						{
-							if (lex.getToken() != Token::L_BRACE)
-								lex.match(Token::EQU);
-							parserDispatcher(data.[:member:]);
-							lex.option(Token::COMMA);
+							lex.match(Token::DOT);
+							if (lex.getToken() != Token::ID)
+								lex.syntaxError("Expected member name after '.'");
 						}
-						else if (name_is_later_member<T, I>(id))
-						{
-							omit_member<T, I>(data);
-							pending = std::move(id);
-							has_pending = true;
-						}
-						else
-							lex.syntaxError(std::string("Expected identify ") + member_name<T, I>());
 					}
 				}
 			}
 
+			if (designated && lex.getToken() == Token::ID)
+				lex.syntaxError("Unknown, duplicate or out-of-order member");
 			lex.match(Token::R_BRACE);
 		}
 

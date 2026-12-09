@@ -114,7 +114,8 @@ TEST_CASE("wrong member name reports location")
 	{
 		CHECK(e.line() == 1);
 		CHECK(e.column() >= 1);
-		CHECK(e.message().find("Expected identify x") != std::string::npos);
+		CHECK(e.message().find("Unknown, duplicate or out-of-order member") != std::string::npos);
+		CHECK(e.message().find("nope") != std::string::npos);
 	}
 }
 
@@ -149,4 +150,32 @@ TEST_CASE("partial array init")
 	CHECK(a.v[0] == 1);
 	CHECK(a.v[1] == 2);
 	CHECK(a.v[2] == 0);
+}
+
+TEST_CASE("aggregate initializers reject malformed lists")
+{
+	for (const char* source : {
+		"{ .x = 1 .y = 2 }", "{ 1 2 }", "{ .x = 1, .x = 2 }",
+		"{ .y = 1, .x = 2 }", "{ .x = 1, 2 }", "{ 1, .y = 2 }",
+		"{ .x 1 }", "{ . }", "{ 1, 2, 3 }"
+	})
+	{
+		INFO(source);
+		Inner inner{};
+		ezcfg::Interpreter itp(source, false);
+		CHECK_THROWS_AS(itp.parse(inner), ezcfg::ParseError);
+	}
+}
+
+TEST_CASE("omitted aggregate fields retain existing initialized defaults only")
+{
+	Inner inner{4, 17};
+	ezcfg::Interpreter itp("{}", false);
+	itp.parse(inner);
+	CHECK(inner.x == 0);
+	CHECK(inner.y == 17);
+	ezcfg::Interpreter direct("{ .x { 3 }, }", false);
+	direct.parse(inner);
+	CHECK(inner.x == 3);
+	CHECK(inner.y == 17);
 }
