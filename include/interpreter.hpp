@@ -6,6 +6,7 @@
 #pragma once
 
 #include <type_traits>
+#include <algorithm>
 #include <concepts>
 #include <utility>
 #include <lexer.hpp>
@@ -605,32 +606,50 @@ namespace ezcfg
 				value_init(data.[:Member:]);
 		}
 
+		template<std::size_t N>
+		std::size_t readDesignator(const std::array<std::string_view, N>& names, std::size_t first)
+		{
+			if (lex.getToken() != Token::ID)
+				lex.syntaxError("Expected member name after '.'");
+			const auto match = std::find(names.begin() + first, names.end(), lex.getTokenText());
+			if (match == names.end())
+				lex.syntaxError("Unknown, duplicate or out-of-order member");
+			lex.next();
+			if (lex.getToken() != Token::L_BRACE)
+				lex.match(Token::EQU);
+			if (lex.getToken() == Token::R_BRACE || lex.getToken() == Token::END ||
+				lex.getToken() == Token::COMMA)
+				lex.syntaxError("Expected member initializer");
+			return static_cast<std::size_t>(match - names.begin());
+		}
+
 		template <class T>
 			requires (std::is_class_v<T> && std::is_aggregate_v<T>)
 		void parserDispatcher(T& data)
 		{
 			static constexpr auto members = detail::aggregateMembers<T>();
 
+			static constexpr auto names = [] {
+				std::array<std::string_view, members.size()> result{};
+				std::size_t i = 0;
+				template for (constexpr auto member : members)
+				{
+					constexpr auto name = detail::memberName(member);
+					result[i++] = name;
+				}
+				return result;
+			}();
+
 			lex.match(Token::L_BRACE);
 			const bool designated = lex.option(Token::DOT);
-			if (designated && lex.getToken() != Token::ID)
-				lex.syntaxError("Expected member name after '.'");
-
+			std::size_t next = designated ? readDesignator(names, 0) : 0;
+			std::size_t i = 0;
 			template for (constexpr auto member : members)
 			{
-				constexpr auto name = detail::memberName(member);
-				if (lex.getToken() == Token::R_BRACE || (designated && lex.getTokenText() != name))
-				{
+				if (lex.getToken() == Token::R_BRACE || (designated && i != next))
 					omit_member<member>(data);
-				}
 				else
 				{
-					if (designated)
-					{
-						lex.next();
-						if (lex.getToken() != Token::L_BRACE)
-							lex.match(Token::EQU);
-					}
 					parserDispatcher(data.[:member:]);
 					if (lex.getToken() != Token::R_BRACE)
 					{
@@ -638,15 +657,12 @@ namespace ezcfg
 						if (designated && lex.getToken() != Token::R_BRACE)
 						{
 							lex.match(Token::DOT);
-							if (lex.getToken() != Token::ID)
-								lex.syntaxError("Expected member name after '.'");
+							next = readDesignator(names, i + 1);
 						}
 					}
 				}
+				++i;
 			}
-
-			if (designated && lex.getToken() == Token::ID)
-				lex.syntaxError("Unknown, duplicate or out-of-order member");
 			lex.match(Token::R_BRACE);
 		}
 

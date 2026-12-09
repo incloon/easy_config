@@ -197,3 +197,26 @@ TEST_CASE("omitted aggregate fields retain existing initialized defaults only")
 	CHECK(inner.x == 3);
 	CHECK(inner.y == 17);
 }
+
+TEST_CASE("invalid designators do not clear fields skipped by mistake")
+{
+	struct Config { int x, y, z; };
+	for (const char* source : {"{.typo = 9}", "{.z 9}", "{. = 9}", "{.z = }"})
+	{
+		INFO(source);
+		Config data{4, 5, 6};
+		CHECK_THROWS_AS(ezcfg::Interpreter(source, false).parse(data), ezcfg::ParseError);
+		CHECK(data.x == 4);
+		CHECK(data.y == 5);
+		CHECK(data.z == 6);
+	}
+	for (const char* source : {"{.x = 9, .typo = 1}", "{.x = 9, .x = 1}"})
+	{
+		INFO(source);
+		Config data{4, 5, 6};
+		CHECK_THROWS_AS(ezcfg::Interpreter(source, false).parse(data), ezcfg::ParseError);
+		CHECK(data.x == 9);
+		CHECK(data.y == 5);
+		CHECK(data.z == 6);
+	}
+}
