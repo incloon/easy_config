@@ -2,210 +2,150 @@
 
 [![Ubuntu](https://github.com/incloon/easy_config/actions/workflows/ubuntu-unit.yml/badge.svg?branch=main)](https://github.com/incloon/easy_config/actions/workflows/ubuntu-unit.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](../LICENSE)
-[![C++26](https://img.shields.io/badge/C%2B%2B-26-00599C.svg)](https://en.cppreference.com/w/cpp/26)
+[![C++26](https://img.shields.io/badge/C%2B%2B-26-00599C.svg)](https://en.cppreference.com/cpp/26)
 [![GCC 16.1+](https://img.shields.io/badge/GCC-16.1%2B%20--freflection-brightgreen.svg)](https://gcc.gnu.org/gcc-16/changes.html)
 [![Header-only](https://img.shields.io/badge/header--only-yes-brightgreen.svg)](../include/)
 
 中文 | [English](../README.md)
 
-`easy_config` 是一个 **C++26 静态反射** 库，支持在运行时将聚合初始化语法解析到自定义结构体中。利用 **C++26 P2996 静态反射**（`^^T`、`nonstatic_data_members_of`、`identifier_of`、`[:member:]`、`template for`）完全消除外部代码生成——无需单独的编译器可执行文件、无需生成的 `.cpp` 文件、无需 CMake 代码生成管线。
+`easy_config` 是一个纯头文件 C++ 库，用于读写 C++ 风格的配置文本。它通过 C++26
+静态反射直接获取结构体的成员名称和类型，不需要注册字段或生成代码。
 
-> **编译器**：需要 GCC 16.1+，并启用 `-std=c++26 -freflection`。MSVC / Apple Clang 目前没有 P2996。GitHub Actions 使用官方 `gcc:16` 镜像；托管的 Ubuntu runner 目前只有 GCC 15，编不过本库。
->
-> `std::meta::nonstatic_data_members_of` 返回 `std::vector<std::meta::info>`，不能作为运行时 `constexpr` 变量保存。成员名通过 `std::define_static_string` 固化到静态存储后再在运行时使用。
+## 快速开始
 
----
-
-## 简单示例
-
-对于下面用户定义的结构体文件 `str.h`
-
-```c++
-#pragma once
+```cpp
+#include <interpreter.hpp>
+#include <serializer.hpp>
+#include <iostream>
+#include <stdexcept>
 #include <string>
 #include <vector>
-struct Str
-{
-    char c;
-    int i;
-    float f;
-    std::string str;
-    ::std::vector<int> v;
+
+struct Config {
+    unsigned port = 80;
+    std::string name;
+    std::vector<std::string> peers;
 };
-```
 
-`easy_config` 可以将以下聚合初始化读入结构体
+int main() {
+    ezcfg::Interpreter input(R"cfg({
+        .port = 8000 + 80,
+        .name = "demo",
+        .peers = {"localhost",},
+    })cfg", false);
 
-```c++
-//Str str =
-{
-    .c='\t',
-    .i = (3u + 3) / 2,
-    .f = 3333.e-3,
-    .str = "this" " is string",
-    .v = {1, 2, 3,},
-};//结尾的分号可以省略
-```
-
-假设上面的内容保存在文件 `ini.txt` 中：
-
-```c++
-#include <str.h>
-#include <interpreter.hpp>
-
-int main()
-{
-    ezcfg::Interpreter itp("ini.txt");
-    Str str;
-    itp.parse(str);
+    Config config{};
+    input.parse(config);
+    if (input) throw std::runtime_error("Unexpected trailing input");
+    std::cout << ezcfg::serialize(config) << '\n';
 }
 ```
 
-就这么简单——**无需代码生成步骤**。
+如果配置文本保存在文件中，改用 `ezcfg::Interpreter input("app.cfg");` 即可。
 
----
+## 环境要求与接入
 
-## 快速配置
-
-本库是纯头文件库：
+需要 **GCC 16.1 或更新版本**，启用 `-std=c++26 -freflection`。若使用 CMake，
+需要 **3.30 或更新版本**；在应用项目中加入本库：
 
 ```cmake
 add_subdirectory(third/easy_config)
-target_link_libraries(your_target PRIVATE ezcfg::ezcfg)
+target_link_libraries(my_app PRIVATE ezcfg::ezcfg)
 ```
 
-`ezcfg::ezcfg` 会带上 include 路径、`cxx_std_26` 和 `-freflection`。
+目标会传递头文件路径和编译选项，本库没有外部运行时依赖。不使用 CMake 时，
+可以把示例保存为仓库根目录下的 `demo.cpp`，然后执行：
 
-## 序列化
-
-```cpp
-#include <serializer.hpp>
-
-auto text = ezcfg::serialize(str);
-Str restored{};
-ezcfg::Interpreter input(text, false);
-input.parse(restored);
+```sh
+g++ -std=c++26 -freflection -Iinclude demo.cpp -o demo
+./demo
 ```
 
-`serialize` 把支持的类型写成 C++ 风格初始化文本，聚合成员按声明顺序全部写出。
-往返保留值，不保留原文注释或排版；无序容器使用自身的迭代顺序。
-非有限浮点数和没有对应枚举项的值会抛出 `std::domain_error`；不支持带基类的聚合。
+## 读取配置
 
----
+| API | 行为 |
+| --- | --- |
+| `Interpreter(path)` / `Interpreter(text, false)` | 从文件或内联文本加载。文件无法读取或内联文本为空时抛出 `ezcfg::ParseError`。 |
+| `loadFile(path)` / `loadSource(text)` | 切换输入。文件无法读取或内联文本为空时返回 `false`；非法词法输入仍可能抛出异常。 |
+| `parse(value)` / `parse(a, b, ...)` | 依次读出一个或多个值，写入已有对象。顶层值之后可以有分号；连续的算术表达式用分号分隔。 |
+| `parseExpression()` | 求值并返回 `ezcfg::ArithmeticT`，可转换为目标数值类型，也可用 `visit` 查看实际求值类型。 |
+| `static_cast<bool>(input)` | `true` 表示还有未读 token。`parse` 成功不代表输入已经读完。 |
 
-## API
+`ParseError` 提供 `file()`、`line()`、`column()` 和 `message()`。
+行号和字节列号都从 1 开始；内联文本的文件名显示为 `string`。
 
-```c++
-class Interpreter
-{
-public:
-    Interpreter();
-    Interpreter(const std::string& str, bool is_file = true); // (1)
-
-    bool loadFile(const std::string& file);                   // (2)
-    bool loadSource(const std::string& source);               // (3)
-
-    template<typename T, typename... TS>
-    void parse(T& data, TS&... datas);                        // (4)
-
-    ArithmeticT parseExpression();                            // (5)
-
-    explicit operator bool() const;
-};
-```
-
-| 方法 | 描述 |
-|------|------|
-| (1) | 构造时加载文件名或内联源字符串；文件打不开抛 `ParseError` |
-| (2)(3) | 运行时切换解析源；失败返回 `false` |
-| (4) | 批量解析结构化数据到结构体/容器 |
-| (5) | 解析并求值算术表达式 |
+`parse` 会原地更新聚合对象和容器。被省略且有默认成员初始化器的字段**保留当前值**，
+不会重新执行初始化器；其他被省略的字段做值初始化。容器的新元素各自使用自己的默认值，
+不会继承上一项。解析出错时，已读入的字段或元素可能已经更新。若只想在完全成功时替换旧配置，
+请先读入新对象，并检查没有尾随输入，再替换。
 
 ### 构造非聚合类
 
-对 `{8080}` 这样的输入，如果除拷贝和移动构造外，只有一个可访问且未删除的
-构造函数，可以用 `input.construct<Port>()` 读出一个新的 `Port`。参数按声明顺序
-解析，末尾有默认值的参数可以省略。
+```cpp
+#include <interpreter.hpp>
 
-有多个构造函数时，用 `input.constructWith<Port, int>()` 显式指定参数类型。
-库按这些类型读取参数，再由 C++ 执行直接列表初始化。构造函数模板和
-`std::initializer_list` 重载等无法自动确定参数类型或个数的情况也用此入口。
+class Port {
+public:
+    explicit Port(unsigned value) : value_(value) {}
+    unsigned value() const { return value_; }
+private:
+    unsigned value_;
+};
 
-非聚合类不接受 `{.value = 8080}`。`parse(T&)` 会先构造，再赋值替换旧对象；
-不可赋值时请用返回新对象的构造接口。
-库不会绕过访问控制或写入私有成员。
-
----
-
-## 语法支持
-
-输入是 **C++ 花括号初始化的子集**，在运行时解析：
-
-- 指定初始化器，按**声明顺序**（`.member = value` 或 `.member { value }`）
-- 位置初始化（`{1, 2, 3}`）
-- 省略的成员：有默认成员初始化器则保留；否则值初始化
-- 布尔、整数、浮点数字面量
-- 字符和字符串字面量（不含 Unicode 前缀）
-- 注释（`//`、`/* */`）和行续接（`\`）
-- 算术：`+`、`-`、`*`、`/`、`%`、`,`、`()`
-  表达式按 C++ 规则执行标准整数类型和 `float`、`double`、`long double` 的提升和运算。
-  花括号初始化拒绝窄化；非法数字、除零和有符号溢出等会抛出 `ParseError`。
-  不支持扩展浮点和用户自定义字面量后缀。
-- 嵌套聚合和下列 STL 容器
-- 数组可以只写前缀；其余元素值初始化
-- `char` / `signed char` / `unsigned char` 数组可用字符串字面量
-- 允许尾逗号；结尾 `}` 后的分号可省略
-
-- 支持普通枚举和 `enum class`：后者可写 `Mode::On` 或 `net::Mode::On`；
-  普通枚举也可写 `On` 或其外围作用域中的 `net::On`。加前导 `::` 时必须写完整作用域。
-  枚举查找以目标类型为准，不解析 C++ 别名、`using` 声明或数字强制转换。
-
-其他不支持的类型会报错，不会当作聚合处理。
-
-### 与 C++ 仍不同的地方
-
-这些是解析器范围选择，不是旧 codegen 留下的限制：
-
-1. **不做花括号省略。** 嵌套数组/结构体需要显式括号（`{{1,2},{3,4}}`，不能写成 `{1,2,3,4}`）。
-2. 同一列表不能混用指定初始化和位置初始化（与 C++20 相同）。
-3. `std::array<T, N>` 按定长数组解析，不走实现里的数据成员名。
-
-支持的容器：`vector`、`deque`、`list`、`forward_list`、`set`、`map`、`unordered_set`、`unordered_map`、`array`、`pair`（以及对应的 multi / unordered 变体）。
-
----
-
-## 实现原理
-
-`easy_config` 使用 P2996 在编译时遍历结构体成员：
-
-```c++
-template <class T>
-    requires (std::is_class_v<T> && std::is_aggregate_v<T>)
-void parserDispatcher(T& data) {
-    constexpr auto n = std::meta::nonstatic_data_members_of(
-        ^^T, std::meta::access_context::unprivileged()).size();
-    // template for (constexpr auto I : indices) {
-    //     parserDispatcher(data.[:nth_member<T, I>():]);
-    // }
+int main() {
+    ezcfg::Interpreter input("{8080}; {8081}", false);
+    auto first = input.construct<Port>();
+    auto second = input.constructWith<Port, unsigned>();
+    return first.value() == 8080 && second.value() == 8081 && !input ? 0 : 1;
 }
 ```
 
-这取代了之前独立的 `compiler` 可执行文件和 CMake 代码生成管线。
+- `construct<T>()` 在只有一个可访问、未删除的构造函数时推断签名，不计拷贝和移动构造。
+  有默认值的尾部参数可以省略。
+- 有多个候选或签名不能推断时，例如构造函数模板、可变参数和 `initializer_list`，使用
+  `constructWith<T, Args...>()`。库按指定的类型与个数读参数，实际的 `T{...}` 由编译器决定。
+  例如构造函数接收 `std::initializer_list<int>` 时，可用 `constructWith<T, int, int>()` 读取 `{1, 2}`。
+- 可赋值且能推断构造函数的类，也可以用 `parse(T&)` 先构造再替换旧对象。
+  不可赋值的类则使用返回新对象的接口。非聚合类不能使用 `.member` 指定初始化。
+- 构造参数是解析器持有的临时值。结果必须拷贝或接管这些值，不能保留指向它们的引用、
+  指针或视图。库会拒绝已知的借用类型（`std::reference_wrapper`、`std::span` 和
+  `std::basic_string_view`），但无法判断自定义类型是否会借用。
 
----
+## 语法与限制
 
-## 错误处理
+- 聚合可以使用位置初始化或指定初始化（`.member = value`、`.member { value }`）。指定项要按
+  成员声明顺序，同一层不能和位置初始化混用。嵌套列表要写完整花括号，不支持带基类的聚合。
+- 支持标准整数、浮点（`float`、`double`、`long double`）、布尔、字符和字符串字面量，
+  以及相邻字符串拼接、原始字符串、`//`、`/* */` 和续行。不支持 Unicode 前缀、扩展浮点类型
+  和用户自定义字面量后缀。
+- 表达式支持 `+`、`-`、`*`、`/`、`%`、逗号和括号。花括号初始化拒绝窄化；有符号溢出和除零
+  会报错。浮点字面量下溢时可以舍入到带符号的零，溢出则报错。
+- 枚举按目标类型查找。`enum class` 可写 `net::Mode::On` 或 `Mode::On`；普通枚举还可写裸枚举名
+  或用外围作用域限定。前导 `::` 要求完整作用域；不解析 C++ 别名、`using` 或数字强制转换。
+- 定长数组（包括 `std::array`）可以只初始化前缀，其余元素做值初始化。`char`、`signed char`、
+  `unsigned char` 数组还可以使用字符串字面量。支持 `std::string`、`pair`、`vector`、`deque`、
+  `list`、`forward_list`，以及有序和无序的 `set`、`map` 及其 multi 变体。
 
-```c++
-class ParseError : public std::runtime_error {
-    // what() 返回 "文件:行:列: 错误: 消息"
-    const std::string& file() const noexcept;
-    size_t line() const noexcept;
-    size_t column() const noexcept;
-};
+## 写出配置
+
+`<serializer.hpp>` 中的 `ezcfg::serialize(value)` 会将受支持的标量、枚举、聚合和容器输出为
+规范化的初始化文本。聚合成员按声明顺序全部写出；无序容器使用自身的迭代顺序。往返保留的是值，
+不保留注释、表达式和原始排版。非有限浮点数和没有对应枚举项的值不能写出；库不提供基于构造函数的
+自定义类通用序列化。
+
+## 运行测试
+
+在仓库根目录执行，确保 `g++` 指向 GCC 16.1 或更新版本：
+
+```sh
+cmake -S . -B build -DCMAKE_CXX_COMPILER=g++
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
 ```
 
----
+独立构建测试会拉取 doctest。可用 `-DBUILD_TESTING=OFF` 跳过测试依赖，或用
+`-DFETCHCONTENT_SOURCE_DIR_DOCTEST=/path/to/doctest` 指定本地的固定版本源码。
+只想跑编译器数值对照测试时，执行 `ctest --test-dir build -R numeric_test --output-on-failure`。
 
 ## 许可证
 

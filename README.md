@@ -2,182 +2,170 @@
 
 [![Ubuntu](https://github.com/incloon/easy_config/actions/workflows/ubuntu-unit.yml/badge.svg?branch=main)](https://github.com/incloon/easy_config/actions/workflows/ubuntu-unit.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![C++26](https://img.shields.io/badge/C%2B%2B-26-00599C.svg)](https://en.cppreference.com/w/cpp/26)
+[![C++26](https://img.shields.io/badge/C%2B%2B-26-00599C.svg)](https://en.cppreference.com/cpp/26)
 [![GCC 16.1+](https://img.shields.io/badge/GCC-16.1%2B%20--freflection-brightgreen.svg)](https://gcc.gnu.org/gcc-16/changes.html)
 [![Header-only](https://img.shields.io/badge/header--only-yes-brightgreen.svg)](include/)
 
 English | [中文](doc/README_Chinese.md)
 
-`easy_config` is a **C++26 static reflection** library for runtime parsing of aggregate initialization syntax into user-defined structs. Powered by **P2996 static reflection** (`^^T`, `nonstatic_data_members_of`, `identifier_of`, `[:member:]`, `template for`), it eliminates external code generation entirely — no separate compiler, no generated `.cpp` files, no CMake code-gen pipeline.
+`easy_config` is a header-only C++ library for reading and writing C++-style
+configuration text. It uses C++26 static reflection to derive field names and
+types from your own structs. No field registration or code generation is needed.
 
-> **Requires GCC 16.1+** with `-std=c++26 -freflection`. MSVC and Apple Clang do not implement P2996 yet. GitHub Actions uses the official `gcc:16` image; hosted Ubuntu runners currently ship GCC 15 and cannot compile this library.
-
----
-
-## Quick Example
-
-Struct in `str.h`:
+## Quick start
 
 ```cpp
-struct Str {
-    char c;
-    int i;
-    float f;
-    std::string str;
-    std::vector<int> v;
-};
-```
-
-Input in `ini.txt`:
-
-```
-{
-    .c = '\t',
-    .i = (3u + 3) / 2,
-    .f = 3333.e-3,
-    .str = "this" " is string",
-    .v = {1, 2, 3,},
-};
-```
-
-Code:
-
-```cpp
-#include <str.h>
 #include <interpreter.hpp>
+#include <serializer.hpp>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+struct Config {
+    unsigned port = 80;
+    std::string name;
+    std::vector<std::string> peers;
+};
 
 int main() {
-    ezcfg::Interpreter itp("ini.txt");
-    Str str;
-    itp.parse(str);
+    ezcfg::Interpreter input(R"cfg({
+        .port = 8000 + 80,
+        .name = "demo",
+        .peers = {"localhost",},
+    })cfg", false);
+
+    Config config{};
+    input.parse(config);
+    if (input) throw std::runtime_error("Unexpected trailing input");
+    std::cout << ezcfg::serialize(config) << '\n';
 }
 ```
 
----
+To read the same text from a file instead, use `ezcfg::Interpreter input("app.cfg");`.
 
-## Setup
+## Requirements and integration
+
+Use **GCC 16.1 or newer** with `-std=c++26 -freflection`. With CMake, use
+**3.30 or newer** and add the repository to your application:
 
 ```cmake
 add_subdirectory(third/easy_config)
-target_link_libraries(your_target PRIVATE ezcfg::ezcfg)
+target_link_libraries(my_app PRIVATE ezcfg::ezcfg)
 ```
 
-The `ezcfg::ezcfg` INTERFACE target adds the include path, `cxx_std_26`, and `-freflection`.
+The target supplies the include directory and compiler flags. The library has
+no external runtime dependencies. To compile the example without CMake, save it
+as `demo.cpp` in the repository root and run:
 
-## Serialization
-
-```cpp
-#include <serializer.hpp>
-
-auto text = ezcfg::serialize(str);
-Str restored{};
-ezcfg::Interpreter input(text, false);
-input.parse(restored);
+```sh
+g++ -std=c++26 -freflection -Iinclude demo.cpp -o demo
+./demo
 ```
 
-`serialize` returns C++-style initializer text for the supported types. It
-writes every member of an aggregate in declaration order. It preserves values,
-not input comments or formatting; unordered containers use their iteration
-order. Non-finite floats and unnamed enum values throw `std::domain_error`.
-Aggregates with base classes are not supported.
+## Reading input
 
----
+| API | Behavior |
+| --- | --- |
+| `Interpreter(path)` / `Interpreter(text, false)` | Open a file or read inline text. An unreadable file or empty inline text throws `ezcfg::ParseError`. |
+| `loadFile(path)` / `loadSource(text)` | Replace the input. An unreadable file or empty inline text returns `false`; malformed tokens can still throw. |
+| `parse(value)` / `parse(a, b, ...)` | Read one value, or several in sequence, into existing objects. Top-level values may be followed by a semicolon; use semicolons to separate arithmetic expressions. |
+| `parseExpression()` | Evaluate an arithmetic expression and return `ezcfg::ArithmeticT`. Convert the result to a numeric type or use `visit` to inspect its evaluated type. |
+| `static_cast<bool>(input)` | `true` if an unread token remains. A successful `parse` does not require end of input. |
 
-## API
+`ParseError` exposes `file()`, `line()`, `column()`, and `message()`. Lines and
+byte columns are 1-based; inline text is reported as `string`.
+
+`parse` updates aggregates and containers in place. An omitted aggregate member
+with a default member initializer **keeps its current value**; the initializer
+is not run again. Other omitted members are value-initialized. New container
+elements are read independently, with their own defaults. An error can leave
+previously read fields or elements updated. To replace a live configuration only
+on success, parse into a fresh object and check for trailing input first.
+
+### Non-aggregate classes
 
 ```cpp
-class Interpreter {
+#include <interpreter.hpp>
+
+class Port {
 public:
-    Interpreter();
-    Interpreter(const std::string& str, bool is_file = true);
-
-    bool loadFile(const std::string& file);
-    bool loadSource(const std::string& source);
-
-    template<typename T, typename... TS>
-    void parse(T& data, TS&... datas);
-
-    ArithmeticT parseExpression();
-    explicit operator bool() const;
+    explicit Port(unsigned value) : value_(value) {}
+    unsigned value() const { return value_; }
+private:
+    unsigned value_;
 };
+
+int main() {
+    ezcfg::Interpreter input("{8080}; {8081}", false);
+    auto first = input.construct<Port>();
+    auto second = input.constructWith<Port, unsigned>();
+    return first.value() == 8080 && second.value() == 8081 && !input ? 0 : 1;
+}
 ```
 
-`Interpreter(path)` throws `ParseError` if the file cannot be opened. `loadFile` / `loadSource` return `false` instead.
+- `construct<T>()` infers one accessible, non-deleted constructor, excluding
+  copy and move constructors. It accepts omitted trailing default arguments.
+- Use `constructWith<T, Args...>()` for overloads and signatures that cannot
+  be inferred, such as constructor templates, variadic constructors, and
+  `initializer_list`. The supplied types and arity tell the parser what to
+  read; the compiler performs `T{...}`. For a list constructor taking
+  `std::initializer_list<int>`, use `constructWith<T, int, int>()` for `{1, 2}`.
+- `parse(T&)` can construct and assign a replacement for an assignable class
+  with an inferable constructor. Use the returning API for non-assignable
+  classes. `.member` cannot be used to construct a non-aggregate class.
+- Constructor arguments are temporary parser-owned values. The result must
+  copy or take ownership of them, not store references, pointers, or views into
+  them. Known borrowing targets (`std::reference_wrapper`, `std::span`, and
+  `std::basic_string_view`) are rejected. This cannot be inferred for custom types.
 
-### Constructing a non-aggregate class
+## Syntax and limits
 
-Use `input.construct<Port>()` to read `{8080}` and return a new `Port` when
-there is one accessible, non-deleted constructor other than copy and move
-constructors. Arguments are read in declaration order; trailing default
-arguments can be omitted.
+- Aggregates support positional lists or designators (`.member = value`,
+  `.member { value }`). Designators must follow declaration order and cannot be
+  mixed with positional entries in one list. Nested lists need explicit braces;
+  aggregates with base classes are not supported.
+- Literals support standard integer and floating-point types (`float`, `double`,
+  `long double`), booleans, characters, and strings. Adjacent strings concatenate;
+  raw strings, `//`, `/* */`, and line splices are supported. Unicode prefixes,
+  extended floating-point types, and user-defined suffixes are not supported.
+- Expressions support `+`, `-`, `*`, `/`, `%`, comma, and parentheses. The parser
+  checks narrowing in brace initializers, signed overflow, and division by zero.
+  Floating-point literals can round to signed zero on underflow; overflowing
+  literals are rejected.
+- Enums are resolved within the destination type: `net::Mode::On` or `Mode::On`
+  for a scoped enum; an unscoped enum additionally allows its bare enumerator or
+  enclosing scope. A leading `::` requires the full scope. There is no C++ alias
+  or `using` lookup and no numeric enum cast syntax.
+- Fixed arrays, including `std::array`, allow partial initialization; remaining
+  elements are value-initialized. `char`, `signed char`, and `unsigned char` arrays
+  can also be initialized from string literals. Supported library types include
+  `std::string`, `pair`, `vector`, `deque`, `list`, `forward_list`, and the ordered
+  and unordered `set` and `map` families, including their multi variants.
 
-For overloaded constructors, `input.constructWith<Port, int>()` supplies
-the argument types explicitly. The library reads values of those types, then
-C++ performs direct-list initialization. This also handles signatures whose
-argument types or arity cannot be inferred, such as constructor templates
-and `std::initializer_list` overloads.
+## Writing values
 
-Designators such as `{.value = 8080}` are rejected for non-aggregate classes.
-`parse(T&)` constructs and assigns a replacement when the type is assignable.
-Use the returning interface if the type is not assignable. The library does
-not bypass access control or write private fields.
+`ezcfg::serialize(value)` from `<serializer.hpp>` produces normalized initializer
+text for supported scalars, enums, aggregates, and containers. It writes all
+aggregate members in declaration order and uses the iteration order of unordered
+containers. It preserves values, not comments, expressions, or original formatting.
+Non-finite floats and enum values with no named enumerator are rejected. There is
+no generic writer for constructor-based user classes.
 
----
+## Running tests
 
-## Error Handling
+From the repository root, with `g++` pointing to GCC 16.1 or newer:
 
-Structured exceptions with file and 1-based line and byte-column information:
-
-```cpp
-class ParseError : public std::runtime_error {
-    // what() → "file:line:col: error: message"
-    const std::string& file() const noexcept;
-    size_t line() const noexcept;
-    size_t column() const noexcept;
-};
+```sh
+cmake -S . -B build -DCMAKE_CXX_COMPILER=g++
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
 ```
 
----
-
-## Supported Syntax
-
-Input is a subset of C++ braced initialization, parsed at runtime:
-
-- Designated initializers in **declaration order** (`.member = value` or `.member { value }`)
-- Positional initialization (`{1, 2, 3}`)
-- Omitted members: default member initializer is kept; otherwise value-initialized
-- Boolean, integer, and floating-point literals
-- Character and string literals (no Unicode prefixes)
-- Comments (`//`, `/* */`) and line continuations (`\`)
-- Arithmetic: `+`, `-`, `*`, `/`, `%`, `,`, `()`
-  Expressions follow C++ promotions for the standard integer types and `float`,
-  `double`, and `long double`. A braced initializer rejects narrowing. Invalid
-  literals and undefined arithmetic (such as division by zero or signed
-  overflow) throw `ParseError`. Extended floating-point and user-defined
-  literal suffixes are not supported.
-- Nested aggregates and the STL containers listed below
-- Partial array initialization; remaining elements are value-initialized
-- `char` / `signed char` / `unsigned char` arrays accept string literals
-- Trailing commas; optional semicolon after the closing `}`
-
-- Scoped and unscoped enums: `Mode::On` and `net::Mode::On` are accepted for
-  `enum class`; an unscoped enum also accepts `On` or `net::On` in its actual
-  enclosing scope. A leading `::` requires the full scope. Lookup uses the
-  destination enum, not C++ aliases, using declarations, or numeric casts.
-
-Other unsupported types are diagnosed rather than treated as aggregates.
-
-### Remaining differences from C++
-
-These are language-parser limits, not leftovers from the old code generator:
-
-1. **No brace elision.** Nested arrays/structs need explicit braces (`{{1,2},{3,4}}`, not `{1,2,3,4}`).
-2. Designated and positional initializers cannot be mixed in one list (same as C++20).
-3. `std::array<T, N>` is parsed as a fixed-length array, not via its implementation data member.
-
-Supported containers: `vector`, `deque`, `list`, `forward_list`, `set`, `map`, `unordered_set`, `unordered_map`, `array`, `pair` (and the multi/unordered variants).
-
----
+A standalone test build fetches doctest. Use `-DBUILD_TESTING=OFF` to skip that
+dependency or `-DFETCHCONTENT_SOURCE_DIR_DOCTEST=/path/to/doctest` to use a local
+checkout of the pinned version. Run `ctest --test-dir build -R numeric_test
+--output-on-failure` to run only the compiler comparison tests.
 
 ## License
 
