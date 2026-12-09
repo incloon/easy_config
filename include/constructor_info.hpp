@@ -9,6 +9,9 @@
 #include <initializer_list>
 #include <meta>
 #include <type_traits>
+#include <functional>
+#include <span>
+#include <string_view>
 
 namespace ezcfg::detail
 {
@@ -63,6 +66,18 @@ namespace ezcfg::detail
 
 	template<class T>
 	inline constexpr bool is_initializer_list_v<std::initializer_list<T>> = true;
+
+	template<class T>
+	inline constexpr bool is_borrowing_constructor_target_v = false;
+
+	template<class T>
+	inline constexpr bool is_borrowing_constructor_target_v<std::reference_wrapper<T>> = true;
+
+	template<class T, std::size_t N>
+	inline constexpr bool is_borrowing_constructor_target_v<std::span<T, N>> = true;
+
+	template<class Char, class Traits>
+	inline constexpr bool is_borrowing_constructor_target_v<std::basic_string_view<Char, Traits>> = true;
 
 	template<class T>
 	inline constexpr bool is_constructor_argument_v =

@@ -76,7 +76,7 @@ namespace ezcfg
 			requires (std::is_class_v<T> && !std::is_aggregate_v<T>)
 		T construct()
 		{
-			beginConstructor();
+			beginConstructor<T>();
 			return constructAutomatic<T>(true);
 		}
 
@@ -84,7 +84,7 @@ namespace ezcfg
 			requires (std::is_class_v<T> && !std::is_aggregate_v<T>)
 		T constructWith()
 		{
-			beginConstructor();
+			beginConstructor<T>();
 			return readConstructorArguments<T, sizeof...(Args)>(detail::ConstructorParameters<Args...>{}, true);
 		}
 
@@ -118,16 +118,19 @@ namespace ezcfg
 				lex.syntaxError("Designated initializers require an aggregate class");
 		}
 
+		template<class T>
 		void beginConstructor()
 		{
 			lex.match(Token::L_BRACE);
 			rejectDesignatedConstructorInitializer();
+			if constexpr (detail::is_borrowing_constructor_target_v<std::remove_cv_t<T>>)
+				lex.syntaxError("Cannot construct a borrowing type from temporary parser arguments");
 		}
 
 		template<class T>
 		void parseConstructedClass(T& data, bool top_level)
 		{
-			beginConstructor();
+			beginConstructor<T>();
 			if constexpr (!std::is_abstract_v<T> && std::is_destructible_v<T> && std::is_assignable_v<T&, T>)
 				data = constructAutomatic<T>(top_level);
 			else
@@ -267,7 +270,7 @@ namespace ezcfg
 				}
 				else if constexpr (!std::is_abstract_v<Storage> && std::is_destructible_v<Storage>)
 				{
-					beginConstructor();
+					beginConstructor<Storage>();
 					auto value = constructAutomatic<Storage>(false);
 					return readRest(value);
 				}

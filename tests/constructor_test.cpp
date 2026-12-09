@@ -274,3 +274,22 @@ TEST_CASE("constructor arguments share ordinary dispatch and nested construction
 	itp.parse(wrapper);
 	CHECK(wrapper.value.value == 9);
 }
+
+TEST_CASE("construction rejects known borrowing destinations")
+{
+	using Ref = std::reference_wrapper<const int>;
+	const int backing = 4;
+	Ref existing(backing);
+	ezcfg::Interpreter assigned("{42}", false);
+	checkParseError("borrowing type", [&] { assigned.parse(existing); });
+	CHECK(&existing.get() == &backing);
+
+	ezcfg::Interpreter typed("{42}", false);
+	checkParseError("borrowing type", [&] { typed.constructWith<Ref, const int&>(); });
+
+	ezcfg::Interpreter text(R"({"temporary"})", false);
+	checkParseError("borrowing type", [&] { text.constructWith<std::string_view, std::string>(); });
+
+	ezcfg::Interpreter span("{}", false);
+	checkParseError("borrowing type", [&] { span.construct<std::span<const int>>(); });
+}
