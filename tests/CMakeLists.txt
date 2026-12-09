@@ -23,6 +23,7 @@ add_executable(test_set
 	numeric_test.cpp
 	enum_test.cpp
 	serializer_test.cpp
+	constructor_test.cpp
 )
 
 target_link_libraries(test_set PRIVATE
@@ -39,6 +40,7 @@ add_test (interpreter_test test_set ${CMAKE_CURRENT_SOURCE_DIR}/test_struct_init
 add_test(NAME numeric_test COMMAND test_set --dt-source-file=*numeric_test*)
 add_test(NAME enum_test COMMAND test_set --dt-source-file=*enum_test*)
 add_test(NAME serializer_test COMMAND test_set --dt-source-file=*serializer_test*)
+add_test(NAME constructor_test COMMAND test_set --dt-source-file=*constructor_test*)
 
 add_custom_target(run_test ALL
 	COMMAND ctest --output-on-failure -C $<CONFIG>

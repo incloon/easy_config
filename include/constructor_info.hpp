@@ -1,0 +1,72 @@
+/***************************************\
+|*  This file is part of easy_config.  *|
+|*  Copyright (c) 2021-2026 Incloon    *|
+|*  SPDX-License-Identifier: MIT       *|
+\***************************************/
+#pragma once
+
+#include <cstddef>
+#include <initializer_list>
+#include <meta>
+#include <type_traits>
+
+namespace ezcfg::detail
+{
+	struct ConstructorInfo
+	{
+		std::meta::info candidate{};
+		bool ambiguous = false;
+		bool has_template = false;
+	};
+
+	template<class T>
+	consteval ConstructorInfo constructorInfo()
+	{
+		using namespace std::meta;
+		ConstructorInfo result;
+		for (const auto member : members_of(^^T, access_context::unprivileged()))
+		{
+			if (is_template(member) && is_constructor_template(member))
+			{
+				if (!is_deleted(member)) result.has_template = true;
+			}
+			else if (is_constructor(member) && !is_deleted(member)
+				&& !is_copy_constructor(member) && !is_move_constructor(member))
+			{
+				if (result.candidate != info{}) result.ambiguous = true;
+				result.candidate = member;
+			}
+		}
+		return result;
+	}
+
+	template<class... Args>
+	struct ConstructorParameters {};
+
+	struct ConstructorSignature
+	{
+		std::meta::info parameters;
+		std::size_t required;
+	};
+
+	consteval ConstructorSignature constructorSignature(std::meta::info constructor)
+	{
+		auto parameters = std::meta::parameters_of(constructor);
+		auto required = parameters.size();
+		while (required != 0 && std::meta::has_default_argument(parameters[required - 1])) --required;
+		for (auto& parameter : parameters) parameter = std::meta::type_of(parameter);
+		return {std::meta::substitute(^^ConstructorParameters, parameters), required};
+	}
+
+	template<class T>
+	inline constexpr bool is_initializer_list_v = false;
+
+	template<class T>
+	inline constexpr bool is_initializer_list_v<std::initializer_list<T>> = true;
+
+	template<class T>
+	inline constexpr bool is_constructor_argument_v =
+		std::is_object_v<std::remove_reference_t<T>> && !std::is_array_v<std::remove_reference_t<T>>
+		&& (!std::is_lvalue_reference_v<T> || std::is_const_v<std::remove_reference_t<T>>)
+		&& !is_initializer_list_v<std::decay_t<T>>;
+}

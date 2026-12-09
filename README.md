@@ -104,6 +104,24 @@ public:
 
 `Interpreter(path)` throws `ParseError` if the file cannot be opened. `loadFile` / `loadSource` return `false` instead.
 
+### Constructing a non-aggregate class
+
+Use `input.construct<Port>()` to read `{8080}` and return a new `Port` when
+there is one accessible, non-deleted constructor other than copy and move
+constructors. Arguments are read in declaration order; trailing default
+arguments can be omitted.
+
+For overloaded constructors, `input.constructWith<Port, int>()` supplies
+the argument types explicitly. The library reads values of those types, then
+C++ performs direct-list initialization. This also handles signatures whose
+argument types or arity cannot be inferred, such as constructor templates
+and `std::initializer_list` overloads.
+
+Designators such as `{.value = 8080}` are rejected for non-aggregate classes.
+`parse(T&)` constructs and assigns a replacement when the type is assignable.
+Use the returning interface if the type is not assignable. The library does
+not bypass access control or write private fields.
+
 ---
 
 ## Error Handling
@@ -123,7 +141,7 @@ class ParseError : public std::runtime_error {
 
 ## Supported Syntax
 
-Input is C++20 aggregate initialization, parsed at runtime:
+Input is a subset of C++ braced initialization, parsed at runtime:
 
 - Designated initializers in **declaration order** (`.member = value` or `.member { value }`)
 - Positional initialization (`{1, 2, 3}`)
@@ -147,7 +165,7 @@ Input is C++20 aggregate initialization, parsed at runtime:
   enclosing scope. A leading `::` requires the full scope. Lookup uses the
   destination enum, not C++ aliases, using declarations, or numeric casts.
 
-Unsupported types (`std::optional`, non-aggregates, …) fail at compile time with a `static_assert`.
+Other unsupported types are diagnosed rather than treated as aggregates.
 
 ### Remaining differences from C++
 

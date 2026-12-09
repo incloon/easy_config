@@ -6,9 +6,11 @@
 #pragma once
 
 #include <type_traits>
+#include <concepts>
 #include <utility>
 #include <lexer.hpp>
 #include <aggregate_info.hpp>
+#include <constructor_info.hpp>
 #include <enum_info.hpp>
 
 #include <string>
@@ -54,8 +56,13 @@ namespace ezcfg
 			requires (!std::is_arithmetic_v<T>)
 		void parse(T& data)
 		{
-			parserDispatcher(data);
-			lex.option(Token::SEMICOLON);
+			if constexpr (std::is_class_v<T> && !usesOrdinaryDispatch<T>())
+				parseConstructedClass(data, true);
+			else
+			{
+				parserDispatcher(data);
+				lex.option(Token::SEMICOLON);
+			}
 		}
 
 		template<typename T, typename... TS>
@@ -63,6 +70,22 @@ namespace ezcfg
 		{
 			parse(data);
 			parse(data_pkg...);
+		}
+
+		template<class T>
+			requires (std::is_class_v<T> && !std::is_aggregate_v<T>)
+		T construct()
+		{
+			beginConstructor();
+			return constructAutomatic<T>(true);
+		}
+
+		template<class T, class... Args>
+			requires (std::is_class_v<T> && !std::is_aggregate_v<T>)
+		T constructWith()
+		{
+			beginConstructor();
+			return readConstructorArguments<T, sizeof...(Args)>(detail::ConstructorParameters<Args...>{}, true);
 		}
 
 		inline ArithmeticT parseExpression()
@@ -79,6 +102,179 @@ namespace ezcfg
 		{ return static_cast<bool>(lex); }
 
 	private:
+		struct NonOrdinaryDispatch {};
+
+		template<class T>
+		static consteval bool usesOrdinaryDispatch()
+		{
+			return requires (Interpreter& parser, T& value) {
+				{ parser.parserDispatcher(value) } -> std::same_as<void>;
+			};
+		}
+
+		void rejectDesignatedConstructorInitializer()
+		{
+			if (lex.getToken() == Token::DOT)
+				lex.syntaxError("Designated initializers require an aggregate class");
+		}
+
+		void beginConstructor()
+		{
+			lex.match(Token::L_BRACE);
+			rejectDesignatedConstructorInitializer();
+		}
+
+		template<class T>
+		void parseConstructedClass(T& data, bool top_level)
+		{
+			beginConstructor();
+			if constexpr (!std::is_abstract_v<T> && std::is_destructible_v<T> && std::is_assignable_v<T&, T>)
+				data = constructAutomatic<T>(top_level);
+			else
+				lex.syntaxError("Cannot assign a constructed value; use construct<T>() or constructWith<T, Args...>()");
+		}
+
+		template<class T>
+		T constructAutomatic(bool top_level)
+		{
+			static constexpr auto info = detail::constructorInfo<T>();
+			if constexpr (info.ambiguous || (info.has_template && info.candidate != std::meta::info{}))
+				lex.syntaxError("Multiple constructors; specify argument types with constructWith<T, Args...>()");
+			else if constexpr (info.has_template)
+				lex.syntaxError("Cannot infer constructor template arguments; use constructWith<T, Args...>()");
+			else if constexpr (info.candidate == std::meta::info{})
+				lex.syntaxError("No accessible, non-deleted constructor");
+			else if constexpr (std::meta::is_vararg_function(info.candidate))
+				lex.syntaxError("Cannot infer variadic constructor arguments; use constructWith<T, Args...>()");
+			else
+			{
+				constexpr auto signature = detail::constructorSignature(info.candidate);
+				using Parameters = [:signature.parameters:];
+				return readConstructorArguments<T, signature.required>(Parameters{}, top_level);
+			}
+		}
+
+		template<class Arg>
+		static decltype(auto) forwardConstructorArgument(std::decay_t<Arg>& value)
+		{
+			if constexpr (std::is_reference_v<Arg>)
+				return static_cast<Arg>(value);
+			else if constexpr (std::is_move_constructible_v<std::decay_t<Arg>>)
+				return std::move(value);
+			else
+				return std::as_const(value);
+		}
+
+		// An overload can accept T& even when its nested storage cannot be parsed.
+		template<class T, class... Parents>
+		static consteval bool supportsConstructorStorage()
+		{
+			if constexpr ((std::is_same_v<T, Parents> || ...))
+				return true;
+			else if constexpr (!requires { sizeof(T); } || std::is_const_v<T> || std::is_volatile_v<T>
+				|| std::is_reference_v<T> || detail::is_initializer_list_v<T>)
+				return false;
+			else if constexpr (!usesOrdinaryDispatch<T>())
+				return std::is_class_v<T> && !std::is_aggregate_v<T>;
+			else if constexpr (std::is_array_v<T>)
+				return supportsConstructorStorage<std::remove_extent_t<T>, Parents..., T>();
+			else if constexpr (std::is_class_v<T> && std::is_aggregate_v<T>)
+			{
+				constexpr auto access = std::meta::access_context::unprivileged();
+				if constexpr (!std::meta::bases_of(^^T, access).empty())
+					return false;
+				else
+				{
+					template for (constexpr auto member : detail::aggregateMembers<T>())
+					{
+						using Member = [:std::meta::type_of(member):];
+						if (std::meta::is_bit_field(member) || !supportsConstructorStorage<Member, Parents..., T>())
+							return false;
+					}
+				}
+				return true;
+			}
+			else if constexpr (requires { typename T::mapped_type; })
+			{
+				using Entry = std::pair<typename T::key_type, typename T::mapped_type>;
+				return std::is_default_constructible_v<Entry>
+					&& std::is_constructible_v<typename T::value_type, Entry&&>
+					&& supportsConstructorStorage<Entry, Parents..., T>();
+			}
+			else if constexpr (requires { typename T::first_type; typename T::second_type; })
+			{
+				using First = std::decay_t<typename T::first_type>;
+				using Second = std::decay_t<typename T::second_type>;
+				return !std::is_reference_v<typename T::first_type> && !std::is_reference_v<typename T::second_type>
+					&& std::is_assignable_v<T&, T> && std::is_constructible_v<T, First&&, Second&&>
+					&& std::is_default_constructible_v<First> && std::is_default_constructible_v<Second>
+					&& supportsConstructorStorage<First, Parents..., T>()
+					&& supportsConstructorStorage<Second, Parents..., T>();
+			}
+			else if constexpr (requires { typename T::value_type; } && !std::is_same_v<T, std::string>)
+			{
+				using Element = typename T::value_type;
+				return std::is_default_constructible_v<Element> && std::is_constructible_v<Element, Element&&>
+					&& supportsConstructorStorage<Element, Parents..., T>();
+			}
+			else
+				return true;
+		}
+
+		template<class T, size_t Required, class... Args, class... Parsed>
+		T readConstructorArguments(detail::ConstructorParameters<Args...> parameters, bool top_level, Parsed&&... parsed)
+		{
+			if (lex.getToken() == Token::R_BRACE)
+			{
+				if constexpr (sizeof...(Parsed) < Required)
+					lex.syntaxError("Too few constructor arguments");
+				else if constexpr (requires { T{std::forward<Parsed>(parsed)...}; })
+				{
+					lex.next();
+					if (top_level) lex.option(Token::SEMICOLON);
+					return T{std::forward<Parsed>(parsed)...};
+				}
+				else
+					lex.syntaxError("Cannot call a constructor with these arguments; check the types for constructWith<T, Args...>()");
+			}
+
+			rejectDesignatedConstructorInitializer();
+			if constexpr (sizeof...(Args) == 0)
+				lex.syntaxError("Too many constructor arguments");
+			else
+				return readConstructorArgument<T, Required>(parameters, top_level, std::forward<Parsed>(parsed)...);
+		}
+
+		template<class T, size_t Required, class Arg, class... Rest, class... Parsed>
+		T readConstructorArgument(detail::ConstructorParameters<Arg, Rest...>, bool top_level, Parsed&&... parsed)
+		{
+			using Storage = std::decay_t<Arg>;
+			if constexpr (detail::is_constructor_argument_v<Arg> && supportsConstructorStorage<Storage>())
+			{
+				const auto readRest = [&](auto& value) -> T {
+					if (lex.getToken() != Token::R_BRACE) lex.match(Token::COMMA);
+					return readConstructorArguments<T, Required>(detail::ConstructorParameters<Rest...>{}, top_level,
+						std::forward<Parsed>(parsed)..., forwardConstructorArgument<Arg>(value));
+				};
+				if constexpr (usesOrdinaryDispatch<Storage>())
+				{
+					if constexpr (requires { Storage{}; })
+					{
+						Storage value{};
+						parserDispatcher(value);
+						return readRest(value);
+					}
+				}
+				else if constexpr (!std::is_abstract_v<Storage> && std::is_destructible_v<Storage>)
+				{
+					beginConstructor();
+					auto value = constructAutomatic<Storage>(false);
+					return readRest(value);
+				}
+			}
+			lex.syntaxError("Cannot parse this constructor parameter; specify supported types with constructWith<T, Args...>()");
+		}
+
 		/*
 		<list>    =   <expr> {"," <expr>}
 		<expr>    =   <term> {("+" | "-") <term>}
@@ -393,8 +589,10 @@ namespace ezcfg
 				for (auto& e : x)
 					value_init(e);
 			}
-			else
+			else if constexpr (requires { x = U{}; })
 				x = U{};
+			else
+				lex.syntaxError("Cannot value-initialize an omitted element of this type");
 		}
 
 		template <std::meta::info Member, class T>
@@ -595,11 +793,17 @@ namespace ezcfg
 
 
 
-		template <class T>
-		void parserDispatcher(T&)
+		template<class T>
+		NonOrdinaryDispatch parserDispatcher(T& data)
 		{
-			static_assert(always_false_v<T>,
-				"ezcfg: unsupported type. Use an aggregate class, arithmetic type, enum, or a supported STL container.");
+			if constexpr (std::is_class_v<T>)
+			{
+				parseConstructedClass(data, false);
+				return {};
+			}
+			else
+				static_assert(always_false_v<T>,
+					"ezcfg: unsupported type. Use an aggregate class, arithmetic type, enum, or a supported STL container.");
 		}
 
 		Lexer lex;
