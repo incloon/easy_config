@@ -115,6 +115,11 @@ Input is C++20 aggregate initialization, parsed at runtime:
 - Character and string literals (no Unicode prefixes)
 - Comments (`//`, `/* */`) and line continuations (`\`)
 - Arithmetic: `+`, `-`, `*`, `/`, `%`, `,`, `()`
+  Expressions follow C++ promotions for the standard integer types and `float`,
+  `double`, and `long double`. A braced initializer rejects narrowing. Invalid
+  literals and undefined arithmetic (such as division by zero or signed
+  overflow) throw `ParseError`. Extended floating-point and user-defined
+  literal suffixes are not supported.
 - Nested aggregates and the STL containers listed below
 - Partial array initialization; remaining elements are value-initialized
 - `char` / `signed char` / `unsigned char` arrays accept string literals

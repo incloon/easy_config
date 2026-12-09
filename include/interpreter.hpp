@@ -46,20 +46,7 @@ namespace ezcfg
 			requires std::is_arithmetic_v<T>
 		void parse(T& data)
 		{
-			if (lex.option(Token::L_BRACE))
-			{
-				if (lex.option(Token::R_BRACE))
-					data = T{};
-				else
-				{
-					data = exprExpr();
-					lex.option(Token::COMMA);
-					lex.match(Token::R_BRACE);
-				}
-			}
-			else
-				data = exprList();
-
+			parseArithmeticCell(data, true);
 			lex.option(Token::SEMICOLON);
 		}
 
@@ -80,9 +67,12 @@ namespace ezcfg
 
 		inline ArithmeticT parseExpression()
 		{
-			auto temp = exprList();
-			lex.option(Token::SEMICOLON);
-			return temp;
+			return numeric([&] {
+				auto result = exprList();
+				if (!lex.option(Token::SEMICOLON) && lex.getToken() != Token::END)
+					lex.syntaxError("Expected end of expression or ';'");
+				return result;
+			});
 		}
 
 		explicit operator bool() const
@@ -93,9 +83,24 @@ namespace ezcfg
 		<list>    =   <expr> {"," <expr>}
 		<expr>    =   <term> {("+" | "-") <term>}
 		<term>    =   <factor> {("*" | "/" | "%") <factor>}
-		<factor>  =   {("-" | "+")} <base>
+		<factor>  =   ("+" | "-") <factor> | <base>
 		<base>    =   <constant> | "(" <list> ")"
 		*/
+
+		template<class Fn>
+		auto numeric(Fn&& fn) -> decltype(fn())
+		{
+			const auto line = lex.getLineNum();
+			const auto column = lex.getColumnNum();
+			try
+			{
+				return fn();
+			}
+			catch (const std::domain_error& error)
+			{
+				throw ParseError(lex.currentFilename(), line, column, error.what());
+			}
+		}
 
 		ArithmeticT exprList()
 		{
@@ -149,19 +154,9 @@ namespace ezcfg
 
 		ArithmeticT exprFactor()
 		{
-			size_t sub_symbol_count = 0;
-
-			while (lex.getToken() == Token::ADD || lex.getToken() == Token::SUB)
-			{
-				if (lex.getToken() == Token::SUB)
-					sub_symbol_count++;
-				lex.next();
-			}
-
-			if(sub_symbol_count%2==1)
-				return -exprBase();
-			else
-				return exprBase();
+			if (lex.option(Token::ADD)) return +exprFactor();
+			if (lex.option(Token::SUB)) return -exprFactor();
+			return exprBase();
 		}
 
 		ArithmeticT exprBase()
@@ -189,23 +184,20 @@ namespace ezcfg
 		}
 
 		template<typename T>
-		void parseArithmeticCell(T& num)
+		void parseArithmeticCell(T& num, bool top_level = false)
 		{
-			static_assert(std::is_arithmetic<T>::value, "Expected a arithmetic type");
-
-			if (lex.option(Token::L_BRACE))
-			{
-				if (lex.option(Token::R_BRACE))
-					num = T{};
-				else
+			num = numeric([&]() -> T {
+				if (lex.option(Token::L_BRACE))
 				{
-					num = exprExpr();
+					if (lex.option(Token::R_BRACE)) return T{};
+					const auto result = exprExpr().template convert<T>(true);
 					lex.option(Token::COMMA);
 					lex.match(Token::R_BRACE);
+					return result;
 				}
-			}
-			else
-				num = exprExpr();
+				return top_level ? exprList().template convert<T>()
+					: exprExpr().template convert<T>(true);
+			});
 		}
 
 		void stringToString(std::string& string)

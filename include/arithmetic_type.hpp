@@ -5,208 +5,168 @@
 \***************************************/
 #pragma once
 
-#include <iostream>
+#include <bit>
+#include <cmath>
+#include <limits>
+#include <ostream>
 #include <stdexcept>
 #include <type_traits>
-
-#define INTEGERT_DEFINE_OPERATOR(SIGN)                          	 \
-IntegerT operator SIGN(const IntegerT& r_operator) const		   	 \
-{																   	 \
-	if (is_signed)												   	 \
-		if (r_operator.is_signed)								   	 \
-			return { signed_value SIGN r_operator.signed_value };	 \
-		else													   	 \
-			return { signed_value SIGN r_operator.unsigned_value };  \
-	else														   	 \
-		if (r_operator.is_signed)								   	 \
-			return { unsigned_value SIGN r_operator.signed_value };  \
-		else													  	 \
-			return { unsigned_value SIGN r_operator.unsigned_value };\
-}
-
-#define INTEGERT_DEFINE_TYPE_CONVERSION(TYPE)\
-operator TYPE() const						 \
-{											 \
-	if (is_signed) return signed_value;		 \
-	else return unsigned_value;				 \
-}
-
-#define ARITHMETICT_DEFINE_OPERATOR(SIGN)                                             \
-ArithmeticT operator SIGN(const ArithmeticT& r_operator) const		   				  \
-{																   					  \
-	if (is_float)												   					  \
-		if (r_operator.is_float)								   					  \
-			return { float_value SIGN r_operator.float_value };	   					  \
-		else													  					  \
-			return { float_value SIGN static_cast<double>(r_operator.integer_value) };\
-	else														   					  \
-		if (r_operator.is_float)								   					  \
-			return { static_cast<double>(integer_value) SIGN r_operator.float_value };\
-		else													   					  \
-			return { integer_value SIGN r_operator.integer_value };					  \
-}
-
-#define ARITHMETICT_DEFINE_TYPE_CONVERSION(TYPE)\
-operator TYPE() const							\
-{												\
-	if (is_float) return float_value;			\
-	else return integer_value;					\
-}
+#include <utility>
+#include <variant>
 
 namespace ezcfg
 {
-	struct IntegerT
+	class ArithmeticT
 	{
-		template<typename T>
-		IntegerT(T value, bool is_signed = std::is_signed<T>::value)
-			: is_signed{ is_signed }
-		{
-			static_assert(std::is_arithmetic<T>::value, "Expected a arithmetic type");
-			static_assert(!std::is_floating_point<T>::value, "Expected a Integer type");
+		using Storage = std::variant<bool, char, int, unsigned int, long, unsigned long,
+			long long, unsigned long long, float, double, long double>;
+		enum class Operation { add, sub, mul, div, rem };
 
-			if (is_signed) signed_value = value;
-			else unsigned_value = value;
+	public:
+		template<class T>
+			requires std::is_constructible_v<Storage, T>
+		ArithmeticT(T value) : value(value) {}
+
+		template<class Fn>
+		decltype(auto) visit(Fn&& fn) const
+		{ return std::visit(std::forward<Fn>(fn), value); }
+
+		template<class T>
+			requires std::is_arithmetic_v<T>
+		operator T() const
+		{ return convert<T>(); }
+
+		template<class T>
+		T convert(bool list_init = false) const
+		{
+			return visit([list_init](auto from) -> T {
+				using From = decltype(from);
+				if constexpr (std::is_integral_v<From> && std::is_integral_v<T>)
+				{
+					if (list_init && !fits_integer<T>(from))
+						throw std::domain_error("Narrowing integer conversion");
+				}
+				else if constexpr (std::is_integral_v<T>)
+				{
+					if (list_init)
+						throw std::domain_error("Narrowing floating-point to integer conversion");
+					if constexpr (!std::is_same_v<T, bool>)
+					{
+						const auto limit = std::ldexp(1.0L, std::numeric_limits<T>::digits);
+						const auto truncated = std::trunc(static_cast<long double>(from));
+						const auto lower = std::is_signed_v<T> ? -limit : 0;
+						if (!(truncated >= lower && truncated < limit))
+							throw std::domain_error("Floating-point value out of integer range");
+					}
+				}
+				else if constexpr (std::is_integral_v<From>)
+				{
+					if (list_init)
+					{
+						auto magnitude = static_cast<unsigned long long>(from);
+						if constexpr (std::is_signed_v<From>)
+							if (from < 0) magnitude = 0ULL - magnitude;
+						if (std::bit_width(magnitude) - std::countr_zero(magnitude) >
+							std::numeric_limits<T>::digits && magnitude != 0)
+							throw std::domain_error("Narrowing integer to floating-point conversion");
+					}
+				}
+				const auto result = static_cast<T>(from);
+				if constexpr (std::is_floating_point_v<From> && std::is_floating_point_v<T>)
+					if (std::isfinite(from) && !std::isfinite(result))
+						throw std::domain_error("Floating-point conversion overflow");
+				return result;
+			});
 		}
 
-		IntegerT(const IntegerT&) = default;
-		IntegerT& operator=(const IntegerT&) = default;
+		ArithmeticT operator+() const
+		{ return visit([](auto x) -> ArithmeticT { return +x; }); }
 
-		IntegerT operator +() const
-		{ return *this; }
-
-		IntegerT operator -() const
+		ArithmeticT operator-() const
 		{
-			if (is_signed) return -signed_value;
-			else return -unsigned_value;
+			return visit([](auto x) -> ArithmeticT {
+				using T = decltype(+x);
+				if constexpr (std::is_integral_v<T> && std::is_signed_v<T>)
+					if (+x == std::numeric_limits<T>::min())
+						throw std::domain_error("Signed integer negation overflow");
+				return -x;
+			});
 		}
 
-		INTEGERT_DEFINE_OPERATOR(+)
-		INTEGERT_DEFINE_OPERATOR(-)
-		INTEGERT_DEFINE_OPERATOR(*)
-		INTEGERT_DEFINE_OPERATOR(/)
-		INTEGERT_DEFINE_OPERATOR(%)
+		ArithmeticT operator+(const ArithmeticT& rhs) const { return binary(Operation::add, rhs); }
+		ArithmeticT operator-(const ArithmeticT& rhs) const { return binary(Operation::sub, rhs); }
+		ArithmeticT operator*(const ArithmeticT& rhs) const { return binary(Operation::mul, rhs); }
+		ArithmeticT operator/(const ArithmeticT& rhs) const { return binary(Operation::div, rhs); }
+		ArithmeticT operator%(const ArithmeticT& rhs) const { return binary(Operation::rem, rhs); }
 
-		INTEGERT_DEFINE_TYPE_CONVERSION(float)
-		INTEGERT_DEFINE_TYPE_CONVERSION(double)
-
-		INTEGERT_DEFINE_TYPE_CONVERSION(bool)
-
-		INTEGERT_DEFINE_TYPE_CONVERSION(char)
-		INTEGERT_DEFINE_TYPE_CONVERSION(unsigned char)
-		INTEGERT_DEFINE_TYPE_CONVERSION(signed char)
-
-		INTEGERT_DEFINE_TYPE_CONVERSION(short)
-		INTEGERT_DEFINE_TYPE_CONVERSION(int)
-		INTEGERT_DEFINE_TYPE_CONVERSION(long)
-		INTEGERT_DEFINE_TYPE_CONVERSION(long long)
-		INTEGERT_DEFINE_TYPE_CONVERSION(unsigned short)
-		INTEGERT_DEFINE_TYPE_CONVERSION(unsigned int)
-		INTEGERT_DEFINE_TYPE_CONVERSION(unsigned long)
-		INTEGERT_DEFINE_TYPE_CONVERSION(unsigned long long)
-
-		friend std::ostream& operator<<(std::ostream & output, const IntegerT& value)
+		friend std::ostream& operator<<(std::ostream& out, const ArithmeticT& value)
 		{
-			if (value.is_signed) output << value.signed_value;
-			else output << value.unsigned_value;
-			return output;
+			return value.visit([&](auto x) -> std::ostream& {
+				if constexpr (std::is_same_v<decltype(x), char>) return out << +x;
+				else return out << x;
+			});
 		}
 
 	private:
-		bool is_signed;
-		union
+		template<class To, class From>
+		static bool fits_integer(From from)
 		{
-			long long signed_value;
-			unsigned long long unsigned_value;
-		};
-	};
-
-	struct ArithmeticT
-	{
-		ArithmeticT(float value)
-			: is_float(true)
-			, integer_value(0)
-			, float_value(value)
-		{ }
-
-		ArithmeticT(double value)
-			: is_float(true)
-			, integer_value(0)
-			, float_value(value)
-		{ }
-
-		ArithmeticT(const IntegerT& value)
-			: is_float(false)
-			, integer_value(value)
-			, float_value(0)
-		{ }
-
-		template<typename T>
-		ArithmeticT(T value)
-			: is_float(false)
-			, integer_value(value)
-			, float_value(0)
-		{
-			static_assert(std::is_arithmetic<T>::value, "Expected a arithmetic type");
-			static_assert(!std::is_same<T, long double>::value, "Not support type: long double");
+			if constexpr (std::is_signed_v<From>)
+				if (from < 0)
+				{
+					if constexpr (std::is_signed_v<To>) return from >= std::numeric_limits<To>::min();
+					else return false;
+				}
+			return static_cast<unsigned long long>(from) <= std::numeric_limits<To>::max();
 		}
 
-		ArithmeticT(const ArithmeticT&) = default;
-		ArithmeticT& operator=(const ArithmeticT&) = default;
-
-		ArithmeticT operator +() const
-		{ return *this; }
-
-		ArithmeticT operator -() const
+		ArithmeticT binary(Operation op, const ArithmeticT& rhs) const
 		{
-			if (is_float) return -float_value;
-			else return -integer_value;
+			return std::visit([op](auto a, auto b) {
+				using T = decltype(a + b);
+				return calculate(op, static_cast<T>(a), static_cast<T>(b));
+			}, value, rhs.value);
 		}
 
-		ARITHMETICT_DEFINE_OPERATOR(+)
-		ARITHMETICT_DEFINE_OPERATOR(-)
-		ARITHMETICT_DEFINE_OPERATOR(*)
-		ARITHMETICT_DEFINE_OPERATOR(/)
-
-		ArithmeticT operator %(const ArithmeticT& r_operator) const
+		template<class T>
+		static ArithmeticT calculate(Operation op, T a, T b)
 		{
-			if (is_float || r_operator.is_float)
-				throw std::domain_error("Modulo operation on floating-point values");
-			return { integer_value % r_operator.integer_value };
+			if (op == Operation::div || op == Operation::rem)
+			{
+				if (b == 0) throw std::domain_error("Division or remainder by zero");
+				if constexpr (std::is_integral_v<T> && std::is_signed_v<T>)
+					if (a == std::numeric_limits<T>::min() && b == -1)
+						throw std::domain_error("Signed integer division overflow");
+			}
+			if constexpr (std::is_integral_v<T> && std::is_signed_v<T>)
+			{
+				T result;
+				if (op == Operation::add && !__builtin_add_overflow(a, b, &result)) return result;
+				if (op == Operation::sub && !__builtin_sub_overflow(a, b, &result)) return result;
+				if (op == Operation::mul && !__builtin_mul_overflow(a, b, &result)) return result;
+				if (op == Operation::div) return a / b;
+				if (op == Operation::rem) return a % b;
+				throw std::domain_error("Signed integer arithmetic overflow");
+			}
+			else
+			{
+				T result;
+				switch (op)
+				{
+				case Operation::add: result = a + b; break;
+				case Operation::sub: result = a - b; break;
+				case Operation::mul: result = a * b; break;
+				case Operation::div: result = a / b; break;
+				case Operation::rem:
+					if constexpr (std::is_integral_v<T>) return a % b;
+					else throw std::domain_error("Remainder requires integer operands");
+				}
+				if constexpr (std::is_floating_point_v<T>)
+					if (!std::isfinite(result)) throw std::domain_error("Floating-point arithmetic overflow");
+				return result;
+			}
 		}
 
-		ARITHMETICT_DEFINE_TYPE_CONVERSION(float)
-		ARITHMETICT_DEFINE_TYPE_CONVERSION(double)
-
-		ARITHMETICT_DEFINE_TYPE_CONVERSION(bool)
-
-		ARITHMETICT_DEFINE_TYPE_CONVERSION(char)
-		ARITHMETICT_DEFINE_TYPE_CONVERSION(unsigned char)
-		ARITHMETICT_DEFINE_TYPE_CONVERSION(signed char)
-
-		ARITHMETICT_DEFINE_TYPE_CONVERSION(short)
-		ARITHMETICT_DEFINE_TYPE_CONVERSION(int)
-		ARITHMETICT_DEFINE_TYPE_CONVERSION(long)
-		ARITHMETICT_DEFINE_TYPE_CONVERSION(long long)
-		ARITHMETICT_DEFINE_TYPE_CONVERSION(unsigned short)
-		ARITHMETICT_DEFINE_TYPE_CONVERSION(unsigned int)
-		ARITHMETICT_DEFINE_TYPE_CONVERSION(unsigned long)
-		ARITHMETICT_DEFINE_TYPE_CONVERSION(unsigned long long)
-
-		friend std::ostream& operator<<(std::ostream& output, const ArithmeticT& value)
-		{
-			if (value.is_float) output << value.float_value;
-			else output << value.integer_value;
-			return output;
-		}
-
-	private:
-		bool is_float;
-		IntegerT integer_value;
-		double float_value;
+		Storage value;
 	};
 } /* namespace: ezcfg */
-
-#undef INTEGERT_DEFINE_OPERATOR
-#undef INTEGERT_DEFINE_TYPE_CONVERSION
-#undef ARITHMETICT_DEFINE_OPERATOR
-#undef ARITHMETICT_DEFINE_TYPE_CONVERSION

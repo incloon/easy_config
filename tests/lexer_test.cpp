@@ -74,9 +74,9 @@ TEST_CASE("lex")
 	REQUIRE(lex.next() == ezcfg::Token::INT);
 	REQUIRE(size_t(lex.getNumber()) == 0xffe55);
 	REQUIRE(lex.next() == ezcfg::Token::FLOAT);
-	REQUIRE(double(lex.getNumber()) == 3.6);
+	REQUIRE(float(lex.getNumber()) == 3.6f);
 	REQUIRE(lex.next() == ezcfg::Token::FLOAT);
-	REQUIRE(double(lex.getNumber()) == 5.999);
+	REQUIRE(static_cast<long double>(lex.getNumber()) == 5.999L);
 	REQUIRE(lex.next() == ezcfg::Token::FLOAT);
 	REQUIRE(double(lex.getNumber()) == 0xff.55ap-06);
 	REQUIRE(lex.next() == ezcfg::Token::FLOAT);

@@ -8,8 +8,9 @@
 #include <iostream>
 #include <fstream>
 #include <sstream>
+#include <charconv>
+#include <string_view>
 #include <limits>
-#include <climits>
 #include <string>
 #include <memory>
 #include <map>
@@ -234,7 +235,6 @@ namespace ezcfg
 		enum CharacterSetName
 		{
 			BIN,
-			OCT,
 			DEC,
 			HEX
 		};
@@ -270,26 +270,19 @@ namespace ezcfg
 		}
 
 		template<CharacterSetName set_name>
-		void matchNumCS(std::string& seq)
+		bool consumeDigits(bool have_digit = false)
 		{
-			while ((this->*CharacterSetInfo<set_name>::isInSet)()) seq.push_back(stream.get());
-			while (stream.peek() == '\'')
+			while ((this->*CharacterSetInfo<set_name>::isInSet)())
+			{
+				token_text.push_back(stream.get());
+				have_digit = true;
+			}
+			while (have_digit && stream.peek() == '\'')
 			{
 				stream.get();
-				recognizeCS<set_name>(seq);
+				recognizeCS<set_name>(token_text);
 			}
-		}
-
-		template<CharacterSetName set_name>
-		void recognizeNumCS(std::string& seq)
-		{
-			goto start_point;
-			while (stream.peek() == '\'')
-			{
-				stream.get();
-			start_point:
-				recognizeCS<set_name>(seq);
-			}
+			return have_digit;
 		}
 
 		char charToNum(char c)
@@ -363,68 +356,6 @@ namespace ezcfg
 			}
 		}
 
-		bool matchIntegerSuffix()
-		{
-			bool res = true;
-			switch (stream.peek())
-			{
-			case 'u':
-			case 'U':
-				res = false;
-				token_text.push_back(stream.get());
-				if (stream.peek() == 'l')
-				{
-					token_text.push_back(stream.get());
-					if (stream.peek() == 'l')
-						token_text.push_back(stream.get());
-				}
-				else if (stream.peek() == 'L')
-				{
-					token_text.push_back(stream.get());
-					if (stream.peek() == 'L')
-						token_text.push_back(stream.get());
-				}
-				break;
-			case 'l':
-				token_text.push_back(stream.get());
-				if (stream.peek() == 'l')
-					token_text.push_back(stream.get());
-				if (stream.peek() == 'u' || stream.peek() == 'U')
-					res = false, token_text.push_back(stream.get());
-				break;
-			case 'L':
-				token_text.push_back(stream.get());
-				if (stream.peek() == 'L')
-					token_text.push_back(stream.get());
-				if (stream.peek() == 'u' || stream.peek() == 'U')
-					res = false, token_text.push_back(stream.get());
-				break;
-			default:
-				break;
-			}
-
-			if (identifierSet())
-				lexError("Integer suffix error!");
-
-			return res;
-		}
-
-		void matchFloatSuffix()
-		{
-			switch (stream.peek())
-			{
-			case 'f':
-			case 'F':
-			case 'l':
-			case 'L':
-				token_text.push_back(stream.get());
-			default:
-				break;
-			}
-
-			if (identifierSet())
-				lexError("Float suffix error!");
-		}
 
 		void recognizeCharacter()
 		{
@@ -552,123 +483,137 @@ namespace ezcfg
 				current_token = Token::ID;
 		}
 
-		static bool isSigned(unsigned long long v)
+		template<class... Ts>
+		bool selectInteger(unsigned long long value)
 		{
-			if (v > std::numeric_limits<int>::max() && v <= std::numeric_limits<unsigned int>::max())
-				return false;
-			else if (v > std::numeric_limits<long>::max() && v <= std::numeric_limits<unsigned long>::max())
-				return false;
-			else if (v > std::numeric_limits<long long>::max() && v <= std::numeric_limits<unsigned long long>::max())
-				return false;
-			return true;
+			return ((value <= static_cast<unsigned long long>(std::numeric_limits<Ts>::max()) &&
+				(number = static_cast<Ts>(value), true)) || ...);
 		}
 
-		void recognizeNum()
+		void readInteger(std::string_view digits, std::string_view suffix, int base)
 		{
-			if (!decimalSet())
-				lexError("Expected a number");
+			unsigned long long value;
+			const auto end = digits.data() + digits.size();
+			const auto result = std::from_chars(digits.data(), end, value, base);
+			if (result.ec == std::errc::result_out_of_range) lexError("Integer literal out of range");
+			if (result.ec != std::errc{} || result.ptr != end) lexError("Invalid integer literal");
 
-			char* discarded_value;
-			bool octal_check = false;
-			current_token = Token::INT;
-			token_text.push_back(stream.peek());
-			if (stream.get() == '0')
+			bool is_unsigned = false;
+			if (suffix.starts_with('u') || suffix.starts_with('U'))
 			{
+				is_unsigned = true;
+				suffix.remove_prefix(1);
+			}
+			else if (suffix.ends_with('u') || suffix.ends_with('U'))
+			{
+				is_unsigned = true;
+				suffix.remove_suffix(1);
+			}
+
+			bool fits;
+			if (suffix == "z" || suffix == "Z")
+			{
+				using SignedSize = std::make_signed_t<std::size_t>;
+				fits = is_unsigned ? selectInteger<std::size_t>(value)
+					: base == 10 ? selectInteger<SignedSize>(value)
+					: selectInteger<SignedSize, std::size_t>(value);
+			}
+			else if (suffix == "ll" || suffix == "LL")
+				fits = is_unsigned ? selectInteger<unsigned long long>(value)
+					: base == 10 ? selectInteger<long long>(value)
+					: selectInteger<long long, unsigned long long>(value);
+			else if (suffix == "l" || suffix == "L")
+				fits = is_unsigned ? selectInteger<unsigned long, unsigned long long>(value)
+					: base == 10 ? selectInteger<long, long long>(value)
+					: selectInteger<long, unsigned long, long long, unsigned long long>(value);
+			else if (suffix.empty())
+				fits = is_unsigned ? selectInteger<unsigned int, unsigned long, unsigned long long>(value)
+					: base == 10 ? selectInteger<int, long, long long>(value)
+					: selectInteger<int, unsigned int, long, unsigned long, long long, unsigned long long>(value);
+			else
+				lexError("Invalid integer literal suffix");
+
+			if (!fits) lexError("Integer literal out of range for its suffix");
+			current_token = Token::INT;
+		}
+
+		template<class T>
+		void readFloat(std::string_view digits, std::chars_format format)
+		{
+			T value;
+			const auto end = digits.data() + digits.size();
+			const auto result = std::from_chars(digits.data(), end, value, format);
+			if (result.ec == std::errc::result_out_of_range) lexError("Floating-point literal out of range");
+			if (result.ec != std::errc{} || result.ptr != end) lexError("Invalid floating-point literal");
+			number = value;
+			current_token = Token::FLOAT;
+		}
+
+		void recognizeNum(bool dot = false)
+		{
+			int base = 10;
+			std::size_t prefix = 0;
+			bool have_digit = false;
+			if (!dot && stream.peek() == '0')
+			{
+				token_text.push_back(stream.get());
+				have_digit = true;
 				switch (stream.peek())
 				{
-				case 'b':
-				case 'B':
-					token_text.push_back(stream.get());
-					recognizeNumCS<BIN>(token_text);
-					if (token_text.size() - 2 > CHAR_BIT * sizeof(size_t))
-						lexError("binary number out of range");
-					else
-					{
-						size_t temp = std::strtoull(token_text.c_str() + 2, &discarded_value, 2);
-						number = IntegerT{ temp ,isSigned(temp) && matchIntegerSuffix() };
-					}
-					return;
-				case 'x':
-				case 'X':
-					token_text.push_back(stream.get());
-					matchNumCS<HEX>(token_text);
-					if (stream.peek() != '.')
-					{
-						if (token_text.size() - 2 > CHAR_BIT * sizeof(size_t) / 4)
-							lexError("hexadecimal number out of range");
-						else
-						{
-							size_t temp = std::strtoull(token_text.c_str() + 2, &discarded_value, 16);
-							number = IntegerT{ temp ,isSigned(temp) && matchIntegerSuffix() };
-						}
-					}
-					else
-					{
-						current_token = Token::FLOAT;
-						token_text.push_back(stream.get());
-						matchNumCS<HEX>(token_text);
-						if (token_text.size() < 4)
-							lexError("Expected a hexadecimal number");
-
-						if (stream.peek() == 'p' || stream.peek() == 'P')
-						{
-							token_text.push_back(stream.get());
-							if (stream.peek() == '-' || stream.peek() == '+')
-								token_text.push_back(stream.get());
-							recognizeNumCS<HEX>(token_text);
-						}
-						number = std::stod(token_text);
-						matchFloatSuffix();
-					}
-					return;
-				default:
-					octal_check = true;
-					break;
+				case 'x': case 'X': base = 16; break;
+				case 'b': case 'B': base = 2; break;
 				}
-			}
-
-			matchNumCS<DEC>(token_text);
-			if (stream.peek() != '.')
-			{
-				if (octal_check)
+				if (base != 10)
 				{
-					for (char c : token_text)
-						if (c > '7')
-							lexError("Expected a octal number");
-					size_t temp = std::stoull(token_text, nullptr, 8);
-					number = IntegerT{ temp ,isSigned(temp) && matchIntegerSuffix() };
+					token_text.push_back(stream.get());
+					prefix = 2;
+					have_digit = false;
 				}
-				else
-					number = IntegerT{ std::stoull(token_text) ,matchIntegerSuffix() };
 			}
+
+			if (base == 2)
+				have_digit = consumeDigits<BIN>();
+			else if (base == 16)
+				have_digit = consumeDigits<HEX>();
 			else
+				have_digit = consumeDigits<DEC>(have_digit);
+			if (base != 2 && !dot && stream.peek() == '.')
 			{
-				current_token = Token::FLOAT;
+				dot = true;
 				token_text.push_back(stream.get());
-				matchNumCS<DEC>(token_text);
-				if (stream.peek() == 'e' || stream.peek() == 'E')
-				{
-					token_text.push_back(stream.get());
-					if (stream.peek() == '-' || stream.peek() == '+')
-						token_text.push_back(stream.get());
-					recognizeNumCS<DEC>(token_text);
-				}
-				number = std::stod(token_text);
-				matchFloatSuffix();
+				have_digit = (base == 16 ? consumeDigits<HEX>() : consumeDigits<DEC>()) || have_digit;
 			}
-		}
+			if (!have_digit) lexError("Expected digits in numeric literal");
 
-		void recognizeDotBeginFloat()
-		{
-			recognizeNumCS<DEC>(token_text);
-			if (stream.peek() == 'e' || stream.peek() == 'E')
+			const char next = stream.peek();
+			const bool exponent = base == 16 ? next == 'p' || next == 'P'
+				: base == 10 && (next == 'e' || next == 'E');
+			if (exponent)
 			{
 				token_text.push_back(stream.get());
 				if (stream.peek() == '-' || stream.peek() == '+')
 					token_text.push_back(stream.get());
-				recognizeNumCS<DEC>(token_text);
+				if (!consumeDigits<DEC>()) lexError("Expected decimal exponent digits");
 			}
-			number = std::stod(token_text);
+			const auto suffix_start = token_text.size();
+			while (identifierSet()) token_text.push_back(stream.get());
+			const std::string_view spelling = token_text;
+			const auto digits = spelling.substr(prefix, suffix_start - prefix);
+			const auto suffix = spelling.substr(suffix_start);
+			if (dot || exponent)
+			{
+				if (base == 16 && !exponent) lexError("Hexadecimal float requires a binary exponent");
+				const auto format = base == 16 ? std::chars_format::hex : std::chars_format::general;
+				if (suffix == "f" || suffix == "F") readFloat<float>(digits, format);
+				else if (suffix == "l" || suffix == "L") readFloat<long double>(digits, format);
+				else if (suffix.empty()) readFloat<double>(digits, format);
+				else lexError("Invalid floating-point literal suffix");
+			}
+			else
+			{
+				if (base == 10 && digits.starts_with('0')) base = 8;
+				readInteger(digits, suffix, base);
+			}
 		}
 
 	public:
@@ -754,7 +699,7 @@ namespace ezcfg
 					token_text.push_back(stream.get());
 					if (decimalSet())
 					{
-						recognizeDotBeginFloat();
+						recognizeNum(true);
 						return current_token = Token::FLOAT;
 					}
 					else
@@ -893,7 +838,7 @@ namespace ezcfg
 			case Token::INT:
 			case Token::FLOAT:
 				throw ParseError(file_name, stream.getLineNum(), stream.getColumnNum(),
-					"Syntax error: " + info + " (current token is " + token_desc + " value is " + std::to_string(static_cast<double>(number)) + ")");
+					"Syntax error: " + info + " (current token is " + token_desc + " " + token_text + ")");
 			case Token::ID:
 			case Token::STR:
 				throw ParseError(file_name, stream.getLineNum(), stream.getColumnNum(),
@@ -944,12 +889,6 @@ namespace ezcfg
 	{
 		constexpr static const char* info = "Expected a binary number";
 		constexpr static bool (Lexer::* isInSet)() = &Lexer::binarySet;
-	};
-
-	template<> struct Lexer::CharacterSetInfo<Lexer::OCT>
-	{
-		constexpr static const char* info = "Expected a octal number";
-		constexpr static bool (Lexer::* isInSet)() = &Lexer::octalSet;
 	};
 
 	template<> struct Lexer::CharacterSetInfo<Lexer::DEC>
