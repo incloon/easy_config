@@ -108,7 +108,7 @@ public:
 
 ## Error Handling
 
-Structured exceptions with file/line/column info:
+Structured exceptions with file and 1-based line and byte-column information:
 
 ```cpp
 class ParseError : public std::runtime_error {

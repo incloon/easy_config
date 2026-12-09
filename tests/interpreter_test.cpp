@@ -97,7 +97,7 @@ TEST_CASE("parse error reports line")
 	{
 		CHECK(e.file() == "string");
 		CHECK(e.line() == 2);
-		CHECK(e.column() >= 1);
+		CHECK(e.column() == 1);
 	}
 }
 
@@ -113,9 +113,27 @@ TEST_CASE("wrong member name reports location")
 	catch (const ezcfg::ParseError& e)
 	{
 		CHECK(e.line() == 1);
-		CHECK(e.column() >= 1);
+		CHECK(e.column() == 4);
 		CHECK(e.message().find("Unknown, duplicate or out-of-order member") != std::string::npos);
 		CHECK(e.message().find("nope") != std::string::npos);
+	}
+}
+
+TEST_CASE("arithmetic field errors use the expression start")
+{
+	ezcfg::Interpreter itp("{\r\n  .x = 1 / 0\r\n}", false);
+	Inner inner{};
+	try
+	{
+		itp.parse(inner);
+		FAIL("should throw");
+	}
+	catch (const ezcfg::ParseError& e)
+	{
+		CHECK(e.file() == "string");
+		CHECK(e.line() == 2);
+		CHECK(e.column() == 8);
+		CHECK(e.message().find("zero") != std::string::npos);
 	}
 }
 

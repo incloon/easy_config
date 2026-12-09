@@ -5,248 +5,157 @@
 \***************************************/
 #pragma once
 
-#include <iostream>
 #include <fstream>
-#include <sstream>
 #include <charconv>
 #include <string_view>
 #include <limits>
 #include <string>
-#include <memory>
+#include <utility>
 #include <map>
 
 #include <token_info.hpp>
 #include <error.hpp>
 #include <arithmetic_type.hpp>
 
-#define RAW_STRING_BEGIN '\2'
-
 namespace ezcfg
 {
 	class Lexer
 	{
-		class FilterStream
+		static constexpr int eof = std::char_traits<char>::eof();
+
+		struct Location
 		{
-			class FormatFilterStream
-			{
-			public:
-				FormatFilterStream(size_t& line, size_t& column, const std::unique_ptr<std::istream>& stream)
-					: current_character{ 0 }
-					, line{ line }
-					, column{ column }
-					, stream{ stream }
-				{}
+			std::size_t line = 1;
+			std::size_t column = 1;
+		};
 
-				char get()
-				{
-					char temp = current_character;
-					while (true)
-						switch (current_character = static_cast<char>(stream->get()))
-						{
-						case '\\':
-							switch (stream->peek())
-							{
-							case '\r':
-								stream->get();
-								if (stream->peek() != '\n')
-								{
-									stream->unget();
-									return temp;
-								}
-							case '\n':
-								stream->get();
-								++line;
-								column = 1;
-								break;
-							case static_cast<char>(std::ifstream::traits_type::eof()):
-								current_character = '\n';
-								return temp;
-							default:
-								return temp;
-							}
-							break;
-                        case static_cast<char>(std::ifstream::traits_type::eof()):
-                            if (temp == '\n' || temp == static_cast<char>(std::ifstream::traits_type::eof()))
-                                current_character = static_cast<char>(std::ifstream::traits_type::eof());
-                            else
-                                current_character = '\n';
-                            return temp;
-						case '\r':
-							if (stream->peek() == '\n')
-								stream->get();
-							current_character = '\n';
-							[[fallthrough]];
-						case '\n':
-							++line;
-							column = 0;
-							return temp;
-						default:
-							++column;
-							return temp;
-						}
-				}
-
-				char peek() const
-				{ return current_character; }
-				size_t getLineNum() const { return line; }
-				size_t getColumnNum() const { return column; }
-
-			private:
-				char current_character;
-				size_t& line;
-				size_t& column;
-				const std::unique_ptr<std::istream>& stream;
-			};
-
-			class CommentFilterStream
-			{
-			public:
-				CommentFilterStream(const std::string& file_name, FormatFilterStream& stream)
-					: current_character{ 0 }
-					, file_name{ file_name }
-					, stream{ stream }
-				{}
-
-				char get(bool literal = false)
-				{
-					char temp = current_character;
-					if (literal)
-					{
-						current_character = stream.get();
-						return temp;
-					}
-					while (true)
-						switch (current_character = stream.get())
-						{
-						case '/':
-							switch (stream.peek())
-							{
-							case '/':
-								while (stream.get() != '\n');
-                                    current_character = ' ';
-								return temp;
-							case '*':
-								stream.get();
-								while (true)
-									switch (stream.get())
-									{
-									case '*':
-										if (stream.peek() == '/')
-										{
-											stream.get();
-                                            current_character = ' ';
-											return temp;
-										}
-										break;
-									case static_cast<char>(std::ifstream::traits_type::eof()):
-										throw ParseError(file_name, stream.getLineNum(), stream.getColumnNum(), "Multiline comment error");
-									default:
-										break;
-									}
-							default:
-								break;
-							}
-							return temp;
-						case 'R':	//very very special! pay attention!
-							if (stream.peek() == '"')
-                                current_character = RAW_STRING_BEGIN;
-						default:
-							return temp;
-						}
-				}
-
-				char peek() const
-				{ return current_character; }
-				size_t getLineNum() const { return stream.getLineNum(); }
-				size_t getColumnNum() const { return stream.getColumnNum(); }
-
-			private:
-				char current_character;
-				const std::string& file_name;
-				FormatFilterStream& stream;
-			};
-
+		class Cursor
+		{
 		public:
-			FilterStream(const std::string& file_name)
-				: line{ 1 }
-				, column{ 0 }
-				, file_name{ file_name }
-				, base_stream{ nullptr }
-				, format_filter_stream{ line, column, base_stream }
-				, comment_filter_stream{ file_name, format_filter_stream }
-			{}
-
-			bool loadFile()
+			void reset(std::string source)
 			{
-				auto ifs_ptr = std::unique_ptr<std::ifstream>{ new std::ifstream(file_name) };
-				if (!ifs_ptr->is_open())
-					return false;
-				base_stream = std::move(ifs_ptr);
-				line = 1;
-				column = 0;
-				format_filter_stream.get();
-				comment_filter_stream.get();
-				return true;
+				bytes = std::move(source);
+				offset = 0;
+				position = {};
 			}
 
-			bool loadSource(const std::string& source)
-			{
-				if (source.empty())
-					return false;
+			Location location() const { return position; }
 
-				base_stream.reset(new std::stringstream(source));
-				line = 1;
-				column = 0;
-				format_filter_stream.get();
-				comment_filter_stream.get();
-				return true;
+			// Logical input removes line splices; raw literals only normalize newlines.
+			int peek()
+			{
+				while (isSplice(offset))
+					consumeNewline(offset + 1);
+				return byteAt(offset);
 			}
 
-			inline char get(bool literal = false)
-			{ return comment_filter_stream.get(literal); }
-
-			inline char peek()
-			{ return comment_filter_stream.peek(); }
-
-			int getRaw()
+			int peekNext()
 			{
-				const int ch = base_stream->get();
-				if (ch == '\r' && base_stream->peek() == '\n') base_stream->get();
-				if (ch == '\r' || ch == '\n')
+				const int ch = peek();
+				if (ch == eof) return eof;
+				auto next = ch == '\n' ? afterNewline(offset) : offset + 1;
+				while (isSplice(next))
+					next = afterNewline(next + 1);
+				return byteAt(next);
+			}
+
+			int get() { return advance(peek()); }
+
+			int peekRaw() const { return byteAt(offset); }
+
+			int getRaw() { return advance(peekRaw()); }
+
+		private:
+			int advance(int ch)
+			{
+				if (ch == '\n')
+					consumeNewline(offset);
+				else if (ch != eof)
 				{
-					++line;
-					column = 0;
-					return '\n';
+					++offset;
+					++position.column;
 				}
-				if (ch != std::istream::traits_type::eof()) ++column;
 				return ch;
 			}
 
-			int peekRaw()
-			{ return base_stream->peek(); }
-
-			inline void recover()
+			int byteAt(std::size_t index) const
 			{
-				format_filter_stream.get();
-				comment_filter_stream.get();
+				if (index >= bytes.size()) return eof;
+				const auto ch = static_cast<unsigned char>(bytes[index]);
+				return ch == '\r' ? '\n' : ch;
 			}
 
-			inline size_t getLineNum() const
-			{ return line; }
-			inline size_t getColumnNum() const
-			{ return column; }
+			bool isSplice(std::size_t index) const
+			{ return byteAt(index) == '\\' && byteAt(index + 1) == '\n'; }
 
-			explicit operator bool() const
-			{ return base_stream && comment_filter_stream.peek() != static_cast<char>(std::ifstream::traits_type::eof()); }
+			std::size_t afterNewline(std::size_t index) const
+			{ return index + (bytes[index] == '\r' && index + 1 < bytes.size() && bytes[index + 1] == '\n' ? 2 : 1); }
 
-		private:
-			size_t line;
-			size_t column;
-			const std::string& file_name;
-			std::unique_ptr<std::istream> base_stream;
-			FormatFilterStream format_filter_stream;
-			CommentFilterStream comment_filter_stream;
+			void consumeNewline(std::size_t index)
+			{
+				offset = afterNewline(index);
+				++position.line;
+				position.column = 1;
+			}
+
+			std::string bytes;
+			std::size_t offset = 0;
+			Location position;
 		};
+
+		void skipBlockComment()
+		{
+			const auto start = stream.location();
+			stream.get();
+			stream.get();
+			for (int ch = stream.get(); ch != eof; ch = stream.get())
+			{
+				if (ch == '*' && stream.peek() == '/')
+				{
+					stream.get();
+					return;
+				}
+			}
+			throw ParseError(file_name, start.line, start.column, "Lexical error: Unterminated block comment");
+		}
+
+		int skipTrivia()
+		{
+			while (true)
+			{
+				const int ch = stream.peek();
+				switch (ch)
+				{
+				case ' ': case '\t': case '\v': case '\f': case '\n':
+					stream.get();
+					break;
+				case '/':
+					switch (stream.peekNext())
+					{
+					case '*':
+						skipBlockComment();
+						continue;
+					case '/':
+						break;
+					default:
+						return ch;
+					}
+					[[fallthrough]];
+				case '#':
+					while (stream.peek() != '\n' && stream.peek() != eof)
+						stream.get();
+					break;
+				default:
+					return ch;
+				}
+			}
+		}
+
+		bool startsString(int ch)
+		{ return ch == '"' || (ch == 'R' && stream.peekNext() == '"'); }
+
+		static bool identifierStart(int ch)
+		{ return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_'; }
 
 		enum CharacterSetName
 		{
@@ -256,19 +165,34 @@ namespace ezcfg
 		};
 
 		inline bool binarySet()
-		{ return stream.peek() == '0' || stream.peek() == '1'; }
+		{
+			const int ch = stream.peek();
+			return ch == '0' || ch == '1';
+		}
 
 		inline bool octalSet()
-		{ return stream.peek() >= '0' && stream.peek() <= '7'; }
+		{
+			const int ch = stream.peek();
+			return ch >= '0' && ch <= '7';
+		}
 
 		inline bool decimalSet()
-		{ return stream.peek() >= '0' && stream.peek() <= '9'; }
+		{
+			const int ch = stream.peek();
+			return ch >= '0' && ch <= '9';
+		}
 
 		inline bool hexadecimalSet()
-		{ return stream.peek() >= 'a' && stream.peek() <= 'f' || stream.peek() >= 'A' && stream.peek() <= 'F' || stream.peek() >= '0' && stream.peek() <= '9'; }
+		{
+			const int ch = stream.peek();
+			return (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F') || (ch >= '0' && ch <= '9');
+		}
 
 		inline bool identifierSet()
-		{ return stream.peek() >= 'a' && stream.peek() <= 'z' || stream.peek() >= 'A' && stream.peek() <= 'Z' || stream.peek() >= '0' && stream.peek() <= '9' || stream.peek() == '_'; }
+		{
+			const int ch = stream.peek();
+			return identifierStart(ch) || (ch >= '0' && ch <= '9');
+		}
 
 		inline bool dcharSet()
 		{
@@ -280,10 +204,10 @@ namespace ezcfg
 		template<CharacterSetName name> struct CharacterSetInfo;
 
 		template<CharacterSetName set_name>
-		void recognizeCS(std::string& seq, bool literal = false)
+		void recognizeCS(std::string& seq)
 		{
 			if ((this->*CharacterSetInfo<set_name>::isInSet)())
-				do seq.push_back(stream.get(literal));
+				do seq.push_back(stream.get());
 				while ((this->*CharacterSetInfo<set_name>::isInSet)());
 			else lexError(CharacterSetInfo<set_name>::info);
 		}
@@ -318,11 +242,13 @@ namespace ezcfg
 
 		char escapeSequences()
 		{
-			const auto next = [&] { return stream.get(true); };
-			if (next() != '\\')
-				lexError("Expected the character \\");
+			stream.get();
+			const auto next = [&] { return stream.get(); };
 			switch (stream.peek())
 			{
+			case eof:
+			case '\n':
+				lexError("Unterminated escape sequence");
 			case 'a': next(); return '\a';
 			case 'b': next(); return '\b';
 			case 'f': next(); return '\f';
@@ -334,7 +260,7 @@ namespace ezcfg
 			{
 				next();
 				std::string result;
-				recognizeCS<HEX>(result, true);
+				recognizeCS<HEX>(result);
 				if (result.size() == 1)
 					return charToNum(result.back());
 				else
@@ -349,67 +275,70 @@ namespace ezcfg
 					if (result > 255) lexError("Octal escape out of range");
 					return static_cast<char>(result);
 				}
-				return next();
+				return static_cast<char>(next());
 			}
 		}
 
 
 		void recognizeCharacter()
 		{
-			if (stream.get(true) != '\'')
-				lexError("Expected the character '");
+			stream.get();
 			switch (stream.peek())
 			{
 			case '\'':
 				lexError("Void character");
 			case '\n':
 				lexError("Received \\n between ''");
-			case static_cast<char>(std::ifstream::traits_type::eof()):
-				lexError("Expected the character '");
+			case eof:
+				lexError("Unterminated character literal");
 			case '\\':
 				number = escapeSequences();
 				break;
 			default:
-				number = stream.get(true);
+				number = static_cast<char>(stream.get());
 				break;
 			}
-			if (stream.get() != '\'')
+			const int ch = stream.get();
+			if (ch == eof) lexError("Unterminated character literal");
+			if (ch != '\'')
 				lexError("Expected the character '");
 		}
 
 		void recognizeRawString()
 		{
-			if (stream.peek() != RAW_STRING_BEGIN)
-				lexError("Expected the character R\"");
+			stream.get(); // R
+			stream.get(); // "
 
-			std::string delimiter;
+			char delimiter[16];
+			std::size_t length = 0;
 			while (dcharSet())
 			{
-				if (delimiter.size() == 16) lexError("Raw string delimiter is too long");
-				delimiter.push_back(static_cast<char>(stream.getRaw()));
+				if (length == sizeof delimiter) lexError("Raw string delimiter is too long");
+				delimiter[length++] = static_cast<char>(stream.getRaw());
 			}
-			if (stream.getRaw() != '(')
+			const int opening = stream.getRaw();
+			if (opening == eof) lexError("Unterminated raw string");
+			if (opening != '(')
 				lexError("Expected the character ( in raw string");
 			while (true)
 			{
 				const int ch = stream.getRaw();
-				if (ch == std::istream::traits_type::eof()) lexError("Unterminated raw string");
+				if (ch == eof) lexError("Unterminated raw string");
 				if (ch == ')')
 				{
 					std::size_t matched = 0;
-					while (matched < delimiter.size() && stream.peekRaw() == static_cast<unsigned char>(delimiter[matched]))
+					while (matched < length && stream.peekRaw() == static_cast<unsigned char>(delimiter[matched]))
 					{
 						stream.getRaw();
 						++matched;
 					}
-					if (matched == delimiter.size() && stream.peekRaw() == '"')
+					if (matched == length && stream.peekRaw() == '"')
 					{
 						stream.getRaw();
-						stream.recover();
 						return;
 					}
 					token_text += ')';
-					token_text.append(delimiter.data(), matched);
+					token_text.append(delimiter, matched);
 				}
 				else token_text.push_back(static_cast<char>(ch));
 			}
@@ -417,8 +346,7 @@ namespace ezcfg
 
 		void recognizeSingleString()
 		{
-			if (stream.get(true) != '"')
-				lexError("Expected the character \"");
+			stream.get();
 
 			while (true)
 			{
@@ -429,50 +357,37 @@ namespace ezcfg
 					return;
 				case '\n':
 					lexError(R"(Received \n between "")");
-				case static_cast<char>(std::ifstream::traits_type::eof()):
-					lexError("Expected the character \"");
+				case eof:
+					lexError("Unterminated string literal");
 				case '\\':
 					token_text.push_back(escapeSequences());
 					break;
 				default:
-					token_text.push_back(stream.get(true));
+					token_text.push_back(static_cast<char>(stream.get()));
 					break;
 				}
 			}
 		}
 
-		void recognizeMultiString()
+		void recognizeMultiString(int ch)
 		{
-			if (stream.peek() != '"' && stream.peek() != RAW_STRING_BEGIN)
-				lexError("Expected the character \"");
-			while (true)
-				switch (stream.peek())
-				{
-				case RAW_STRING_BEGIN:
-					recognizeRawString();
-					break;
-				case '"':
+			const auto first = token_start;
+			do
+			{
+				token_start = stream.location();
+				if (ch == '"')
 					recognizeSingleString();
-					break;
-				case '\t':
-				case '\v':
-				case '\f':
-				case '\n':
-				case ' ':
-					stream.get();
-					break;
-				default:
-					return;
-				}
+				else
+					recognizeRawString();
+				ch = skipTrivia();
+			} while (startsString(ch));
+			token_start = first;
 		}
 
 		void recognizeID()
 		{
-			if (stream.peek() >= 'a' && stream.peek() <= 'z' || stream.peek() >= 'A' && stream.peek() <= 'Z' || stream.peek() == '_')
-				do token_text.push_back(stream.get());
-				while (identifierSet());
-			else
-				lexError("Expected a identity");
+			do token_text.push_back(stream.get());
+			while (identifierSet());
 
 			if (token_text == "true")
 			{
@@ -590,7 +505,7 @@ namespace ezcfg
 			}
 			if (!have_digit) lexError("Expected digits in numeric literal");
 
-			const char next = stream.peek();
+			const int next = stream.peek();
 			const bool exponent = base == 16 ? next == 'p' || next == 'P'
 				: base == 10 && (next == 'e' || next == 'E');
 			if (exponent)
@@ -622,40 +537,37 @@ namespace ezcfg
 		}
 
 	public:
-		Lexer()
-			: file_name{}
-			, stream{ file_name }
-			, current_token{ Token::END }
-			, token_text{}
-			, number{ 0 }
-		{};
+		Lexer() = default;
 
 		Lexer(const std::string& str, bool is_file = true)
-			: file_name{ is_file ? str : "string" }
-			, stream{ file_name }
-			, current_token{ Token::END }
-			, token_text{}
-			, number{ 0 }
 		{
-			const bool ok = is_file ? stream.loadFile() : stream.loadSource(str);
-			if (!ok)
-				throw ParseError(file_name, 1, 1, is_file ? "Cannot open file" : "Empty source");
-			next();
+			if (!(is_file ? loadFile(str) : loadSource(str)))
+				throw ParseError(is_file ? str : "string", 1, 1, is_file ? "Cannot open file" : "Empty source");
 		}
 
 		bool loadFile(const std::string& file)
 		{
+			std::ifstream input(file, std::ios::binary);
+			if (!input) return false;
+
+			std::string source;
+			for (char buffer[8192]; input;)
+			{
+				input.read(buffer, sizeof buffer);
+				source.append(buffer, static_cast<std::size_t>(input.gcount()));
+			}
+			if (input.bad() || !input.eof()) return false;
+
+			stream.reset(std::move(source));
 			file_name = file;
-			if (!stream.loadFile())
-				return false;
 			next();
 			return true;
 		}
 
 		bool loadSource(const std::string& source)
 		{
-			if (!stream.loadSource(source))
-				return false;
+			if (source.empty()) return false;
+			stream.reset(source);
 			file_name = "string";
 			next();
 			return true;
@@ -664,116 +576,73 @@ namespace ezcfg
 		Token next()
 		{
 			token_text.clear();
-			while (true)
+			current_token = Token::END;
+			const int ch = skipTrivia();
+			token_start = stream.location();
+			if (startsString(ch))
 			{
-				switch (stream.peek())
+				recognizeMultiString(ch);
+				return current_token = Token::STR;
+			}
+
+			switch (ch)
+			{
+			case ':':
+				stream.get();
+				if (stream.peek() != ':') lexError("Current symbol not support!");
+				stream.get();
+				return current_token = Token::SCOPE;
+			case '+':
+				stream.get();
+				if (stream.peek() == '+') lexError("Token ++ is not support!");
+				return current_token = Token::ADD;
+			case '-':
+				stream.get();
+				if (stream.peek() == '-') lexError("Token -- is not support!");
+				return current_token = Token::SUB;
+			case '.':
+				token_text.push_back(stream.get());
+				if (decimalSet())
 				{
-				case ':':    //  : ::
-					stream.get();
-					if (stream.peek() == ':')
-					{
-						stream.get();
-						return current_token = Token::SCOPE;
-					}
-					else
-					{
-						lexError("Current symbol not support!");
-						return current_token = Token::COLON;
-					}
-				case '+':    //  + (++)
-					stream.get();
-					if (stream.peek() == '+')
-					{
-						lexError("Token ++ is not support!");
-						stream.get();
-						return current_token = Token::INC;
-					}
-					else
-						return current_token = Token::ADD;
-				case '-':    //  - (--)
-					stream.get();
-					if (stream.peek() == '-')
-					{
-						lexError("Token -- is not support!");
-						stream.get();
-						return current_token = Token::DEC;
-					}
-					else
-						return current_token = Token::SUB;
-				case '.':
-					token_text.push_back(stream.get());
-					if (decimalSet())
-					{
-						recognizeNum(true);
-						return current_token = Token::FLOAT;
-					}
-					else
-						return current_token = Token::DOT;
-
-				case '\'':
-                    recognizeCharacter();
-					return current_token = Token::INT;
-
-				case RAW_STRING_BEGIN:
-				case '"':
-					recognizeMultiString();
-					return current_token = Token::STR;
-
-				case '#':
-					while (stream.get() != '\n');
-					break;
-				case '{':
-				case '}':
-				case '[':
-				case ']':
-				case '(':
-				case ')':
-				case '<':    //  < <<
-				case '=':    //  = (==)
-				case '>':
-				case ',':
-				case ';':
-				case '*':
-				case '/':
-				case '%':
-					return current_token = static_cast<Token>(stream.get());
-
-				case '~':
-				case '!':
-				case '&':    //  & (&&)
-				case '|':    //  | (||)
-				case '^':
-				case '?':
-					lexError("Current symbol not support!");
-
-				case ' ':
-				case '\t':
-				case '\v':
-				case '\f':
-				case '\n':
-					stream.get();
-					break;
-
-				case static_cast<char>(std::ifstream::traits_type::eof()):
-					return current_token = Token::END;
-
-				default:
-					if ((stream.peek() >= 'a' && stream.peek() <= 'z') || (stream.peek() >= 'A' && stream.peek() <= 'Z') || (stream.peek() == '_'))
-					{
-						recognizeID();
-						return current_token;
-					}
-
-					if (decimalSet())
-					{
-						recognizeNum();
-						return current_token;
-					}
-
-					lexError(std::string("Undefined symbol : ") + stream.peek());
-
-					break;
+					recognizeNum(true);
+					return current_token;
 				}
+				return current_token = Token::DOT;
+			case '\'':
+				recognizeCharacter();
+				return current_token = Token::INT;
+			case '{':
+			case '}':
+			case '[':
+			case ']':
+			case '(':
+			case ')':
+			case '<':
+			case '=':
+			case '>':
+			case ',':
+			case ';':
+			case '*':
+			case '/':
+			case '%':
+				return current_token = static_cast<Token>(stream.get());
+			case '~':
+			case '!':
+			case '&':
+			case '|':
+			case '^':
+			case '?':
+				lexError("Current symbol not support!");
+			case eof:
+				return current_token;
+			default:
+				if (identifierStart(ch))
+					recognizeID();
+				else if (decimalSet())
+					recognizeNum();
+				else
+					lexError(std::string("Undefined symbol : ") + static_cast<char>(ch));
+				return current_token;
 			}
 		}
 
@@ -827,12 +696,12 @@ namespace ezcfg
 			return file_name;
 		}
 
-		size_t getLineNum() const { return stream.getLineNum(); }
-		size_t getColumnNum() const { return stream.getColumnNum(); }
-		
+		size_t getLineNum() const { return token_start.line; }
+		size_t getColumnNum() const { return token_start.column; }
+
 		explicit operator bool() const
 		{
-			return static_cast<bool>(stream);
+			return current_token != Token::END;
 		}
 
 		[[noreturn]] void syntaxError(const std::string& info)
@@ -842,21 +711,21 @@ namespace ezcfg
 			{
 			case Token::INT:
 			case Token::FLOAT:
-				throw ParseError(file_name, stream.getLineNum(), stream.getColumnNum(),
+				throw ParseError(file_name, getLineNum(), getColumnNum(),
 					"Syntax error: " + info + " (current token is " + token_desc + " " + token_text + ")");
 			case Token::ID:
 			case Token::STR:
-				throw ParseError(file_name, stream.getLineNum(), stream.getColumnNum(),
+				throw ParseError(file_name, getLineNum(), getColumnNum(),
 					"Syntax error: " + info + " (current token is " + token_desc + " value is " + token_text + ")");
 			default:
-				throw ParseError(file_name, stream.getLineNum(), stream.getColumnNum(),
+				throw ParseError(file_name, getLineNum(), getColumnNum(),
 					"Syntax error: " + info + " (current token is " + token_desc + ")");
 			}
 		}
 
 		[[noreturn]] void lexError(const std::string& info)
 		{
-			throw ParseError(file_name, stream.getLineNum(), stream.getColumnNum(), "Lexical error: " + info);
+			throw ParseError(file_name, getLineNum(), getColumnNum(), "Lexical error: " + info);
 		}
 
 		static std::string tokenToString(Token t)
@@ -883,11 +752,12 @@ namespace ezcfg
 
 	private:
 		std::string file_name;
-		FilterStream stream;
+		Cursor stream;
+		Location token_start;
 
-		Token current_token;
+		Token current_token = Token::END;
 		std::string token_text;
-		ArithmeticT number;
+		ArithmeticT number{ 0 };
 	};
 
 	template<> struct Lexer::CharacterSetInfo<Lexer::BIN>
@@ -908,5 +778,3 @@ namespace ezcfg
 		constexpr static bool (Lexer::* isInSet)() = &Lexer::hexadecimalSet;
 	};
 } /* namespace: ezcfg */
-
-#undef RAW_STRING_BEGIN

@@ -1,5 +1,24 @@
 #include "common_test_header.h"
-#include <interpreter.hpp>
+#include <lexer.hpp>
+
+namespace
+{
+	template<class F>
+	void checkErrorLocation(F fn, const char* file, std::size_t line, std::size_t column)
+	{
+		try
+		{
+			fn();
+			FAIL("Expected a ParseError");
+		}
+		catch (const ezcfg::ParseError& error)
+		{
+			CHECK(error.file() == file);
+			CHECK(error.line() == line);
+			CHECK(error.column() == column);
+		}
+	}
+}
 
 TEST_CASE("lex")
 {
@@ -90,8 +109,106 @@ TEST_CASE("quoted text keeps comment markers and normalizes physical newlines")
 	ezcfg::Lexer quoted(R"cpp("a/*b*/"/* delimiter */"//c")cpp", false);
 	REQUIRE(quoted.getToken() == ezcfg::Token::STR);
 	CHECK(quoted.getTokenText() == "a/*b*///c");
-	ezcfg::Lexer raw("R\"tag(a\r\nb)tag\"", false);
+	ezcfg::Lexer raw("R\\\r\n\"tag(a\r\n)ta\\\r//b # /*)tag\"# join\r\"c\\\nd\"/Rother", false);
 	REQUIRE(raw.getToken() == ezcfg::Token::STR);
-	CHECK(raw.getTokenText() == "a\nb");
-	CHECK_THROWS_AS(ezcfg::Lexer("R\"tag(unterminated", false), ezcfg::ParseError);
+	CHECK(raw.getTokenText() == "a\n)ta\\\n//b # /*cd");
+	REQUIRE(raw.next() == ezcfg::Token::DIV);
+	REQUIRE(raw.next() == ezcfg::Token::ID);
+	CHECK(raw.getTokenText() == "Rother");
+
+	REQUIRE(raw.loadSource("valueR\"ordinary\""));
+	CHECK(raw.getTokenText() == "valueR");
+	REQUIRE(raw.next() == ezcfg::Token::STR);
+	CHECK(raw.getTokenText() == "ordinary");
+	CHECK(raw);
+	CHECK(raw.next() == ezcfg::Token::END);
+}
+
+TEST_CASE("lexer reports a current token even at the physical end")
+{
+	ezcfg::Lexer lex;
+	CHECK_FALSE(lex);
+	CHECK(lex.next() == ezcfg::Token::END);
+	REQUIRE(lex.loadSource("last"));
+	REQUIRE(lex);
+	CHECK(lex.getToken() == ezcfg::Token::ID);
+	CHECK(lex.getTokenText() == "last");
+	CHECK(lex.next() == ezcfg::Token::END);
+	CHECK_FALSE(lex);
+	CHECK(lex.next() == ezcfg::Token::END);
+}
+
+TEST_CASE("lexer reloads from files and strings with pending lookahead")
+{
+	REQUIRE(args.argc() > 1);
+	const char* file = args.argv()[1];
+	ezcfg::Lexer lex;
+	REQUIRE(lex.loadFile(file));
+	REQUIRE(lex.next() == ezcfg::Token::L_ANGLE_BRACKET);
+	REQUIRE(lex.loadSource(" R\"(new)\"Rtail"));
+	REQUIRE(lex.getToken() == ezcfg::Token::STR);
+	CHECK(lex.getTokenText() == "new");
+	CHECK(lex.currentFilename() == "string");
+	CHECK(lex.getLineNum() == 1);
+	CHECK(lex.getColumnNum() == 2);
+
+	REQUIRE(lex.loadFile(file));
+	REQUIRE(lex.getToken() == ezcfg::Token::SCOPE);
+	checkErrorLocation([&] { lex.match(ezcfg::Token::INT); }, file, 1, 6);
+}
+
+TEST_CASE("lexer distinguishes all input bytes from EOF and raw-string syntax")
+{
+	const char high = static_cast<char>(0xff);
+	const std::string bytes{high, '\2', '\0'};
+	ezcfg::Lexer lex("\"" + bytes + "\"/*" + bytes + "*/ R\"(" + bytes + ")\" '" + high + "'", false);
+	REQUIRE(lex.getToken() == ezcfg::Token::STR);
+	CHECK(lex.getTokenText() == bytes + bytes);
+	REQUIRE(lex.next() == ezcfg::Token::INT);
+	CHECK(static_cast<char>(lex.getNumber()) == high);
+	CHECK(lex);
+	CHECK(lex.next() == ezcfg::Token::END);
+	for (const char byte : bytes)
+		CHECK_THROWS_AS(ezcfg::Lexer(std::string(1, byte), false), ezcfg::ParseError);
+}
+
+TEST_CASE("line comments terminate at EOF without a final newline")
+{
+	for (const char* tail : {"// comment", "# comment", "/\\\r\n/ spliced\\\rline", "# trailing \\"})
+	{
+		INFO(tail);
+		ezcfg::Lexer lex(std::string("id ") + tail, false);
+		REQUIRE(lex.getToken() == ezcfg::Token::ID);
+		CHECK(lex.next() == ezcfg::Token::END);
+		CHECK_FALSE(lex);
+		REQUIRE(lex.loadSource(tail));
+		CHECK_FALSE(lex);
+	}
+}
+
+TEST_CASE("lexer uses physical token starts across logical newlines")
+{
+	ezcfg::Lexer lex("\r\r\nba\\\rr\n  \"left\" /* gap */ R\"(right)\"\r  @", false);
+	REQUIRE(lex.getToken() == ezcfg::Token::ID);
+	CHECK(lex.getTokenText() == "bar");
+	checkErrorLocation([&] { lex.match(ezcfg::Token::INT); }, "string", 3, 1);
+	REQUIRE(lex.next() == ezcfg::Token::STR);
+	CHECK(lex.getTokenText() == "leftright");
+	CHECK(lex.getLineNum() == 5);
+	CHECK(lex.getColumnNum() == 3);
+	checkErrorLocation([&] { lex.next(); }, "string", 6, 3);
+}
+
+TEST_CASE("unterminated comments and literals diagnose their opening")
+{
+	for (const char* source : {
+		"  /* no end\r\nmore", "  \"ordinary", "  \"escaped\\", "  'a", "  '\\",
+		"  R\"tag(raw\ntext", "  R\"tag"
+	})
+	{
+		INFO(source);
+		checkErrorLocation([&] { ezcfg::Lexer(source, false); }, "string", 1, 3);
+	}
+	checkErrorLocation([] { ezcfg::Lexer(" \"ok\"\r\n  R\"(missing", false); }, "string", 2, 3);
+	checkErrorLocation([] { ezcfg::Lexer(" \"ok\"\r\n  /* missing", false); }, "string", 2, 3);
 }
