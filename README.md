@@ -64,6 +64,23 @@ target_link_libraries(your_target PRIVATE ezcfg::ezcfg)
 
 The `ezcfg::ezcfg` INTERFACE target adds the include path, `cxx_std_26`, and `-freflection`.
 
+## Serialization
+
+```cpp
+#include <serializer.hpp>
+
+auto text = ezcfg::serialize(str);
+Str restored{};
+ezcfg::Interpreter input(text, false);
+input.parse(restored);
+```
+
+`serialize` returns C++-style initializer text for the supported types. It
+writes every member of an aggregate in declaration order. It preserves values,
+not input comments or formatting; unordered containers use their iteration
+order. Non-finite floats and unnamed enum values throw `std::domain_error`.
+Aggregates with base classes are not supported.
+
 ---
 
 ## API

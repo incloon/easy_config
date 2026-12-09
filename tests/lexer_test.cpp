@@ -84,3 +84,14 @@ TEST_CASE("lex")
 
 	REQUIRE(lex.next() == ezcfg::Token::END);
 }
+
+TEST_CASE("quoted text keeps comment markers and normalizes physical newlines")
+{
+	ezcfg::Lexer quoted(R"cpp("a/*b*/"/* delimiter */"//c")cpp", false);
+	REQUIRE(quoted.getToken() == ezcfg::Token::STR);
+	CHECK(quoted.getTokenText() == "a/*b*///c");
+	ezcfg::Lexer raw("R\"tag(a\r\nb)tag\"", false);
+	REQUIRE(raw.getToken() == ezcfg::Token::STR);
+	CHECK(raw.getTokenText() == "a\nb");
+	CHECK_THROWS_AS(ezcfg::Lexer("R\"tag(unterminated", false), ezcfg::ParseError);
+}

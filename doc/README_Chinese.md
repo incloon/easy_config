@@ -76,6 +76,21 @@ target_link_libraries(your_target PRIVATE ezcfg::ezcfg)
 
 `ezcfg::ezcfg` 会带上 include 路径、`cxx_std_26` 和 `-freflection`。
 
+## 序列化
+
+```cpp
+#include <serializer.hpp>
+
+auto text = ezcfg::serialize(str);
+Str restored{};
+ezcfg::Interpreter input(text, false);
+input.parse(restored);
+```
+
+`serialize` 把支持的类型写成 C++ 风格初始化文本，聚合成员按声明顺序全部写出。
+往返保留值，不保留原文注释或排版；无序容器使用自身的迭代顺序。
+非有限浮点数和没有对应枚举项的值会抛出 `std::domain_error`；不支持带基类的聚合。
+
 ---
 
 ## API

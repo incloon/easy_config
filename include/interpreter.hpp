@@ -8,11 +8,10 @@
 #include <type_traits>
 #include <utility>
 #include <lexer.hpp>
-#include <meta>
+#include <aggregate_info.hpp>
 #include <enum_info.hpp>
 
 #include <string>
-#include <string_view>
 #include <array>
 #include <vector>
 #include <deque>
@@ -286,25 +285,19 @@ namespace ezcfg
 		template<size_t n, typename T>
 		void parseArray(T& array)
 		{
-			static_assert(n, "Array size shouldn't be zero!");
-
 			lex.match(Token::L_BRACE);
-			size_t i = 0;
-			if (lex.getToken() != Token::R_BRACE)
+			if constexpr (n != 0)
 			{
-				parserDispatcher(array[i++]);
-				while (lex.getToken() == Token::COMMA)
+				size_t i = 0;
+				while (lex.getToken() != Token::R_BRACE)
 				{
-					if (lex.next() == Token::R_BRACE)
-						break;
-					if (i >= n)
-						lex.syntaxError("too many array elements");
+					if (i == n) lex.syntaxError("Too many array elements");
 					parserDispatcher(array[i++]);
+					if (!lex.option(Token::COMMA)) break;
 				}
+				for (; i < n; ++i) value_init(array[i]);
 			}
 			lex.match(Token::R_BRACE);
-			for (; i < n; ++i)
-				value_init(array[i]);
 		}
 
 		template<typename CellT, typename T>
@@ -392,36 +385,6 @@ namespace ezcfg
 		}
 
 
-	private:
-		static consteval std::meta::access_context reflection_access()
-		{
-			return std::meta::access_context::unprivileged();
-		}
-
-		template <class T>
-		static consteval std::size_t member_count()
-		{
-			return std::meta::nonstatic_data_members_of(^^T, reflection_access()).size();
-		}
-
-		template <class T, std::size_t I>
-		static consteval std::meta::info nth_member()
-		{
-			return std::meta::nonstatic_data_members_of(^^T, reflection_access())[I];
-		}
-
-		template <class T, std::size_t I>
-		static consteval const char* member_name()
-		{
-			return std::define_static_string(std::meta::identifier_of(nth_member<T, I>()));
-		}
-
-		template <class T, std::size_t I>
-		static consteval bool member_has_dmi()
-		{
-			return std::meta::has_default_member_initializer(nth_member<T, I>());
-		}
-
 		template <class U>
 		void value_init(U& x)
 		{
@@ -434,41 +397,33 @@ namespace ezcfg
 				x = U{};
 		}
 
-		template <class T, std::size_t I>
+		template <std::meta::info Member, class T>
 		void omit_member(T& data)
 		{
-			constexpr auto member = nth_member<T, I>();
-			if constexpr (!member_has_dmi<T, I>())
-				value_init(data.[:member:]);
+			if constexpr (!std::meta::has_default_member_initializer(Member))
+				value_init(data.[:Member:]);
 		}
 
 		template <class T>
 			requires (std::is_class_v<T> && std::is_aggregate_v<T>)
 		void parserDispatcher(T& data)
 		{
-			constexpr std::size_t N = member_count<T>();
-			static constexpr auto indices = [] {
-				std::array<std::size_t, N> a{};
-				for (std::size_t i = 0; i < N; ++i)
-					a[i] = i;
-				return a;
-			}();
+			static constexpr auto members = detail::aggregateMembers<T>();
 
 			lex.match(Token::L_BRACE);
 			const bool designated = lex.option(Token::DOT);
 			if (designated && lex.getToken() != Token::ID)
 				lex.syntaxError("Expected member name after '.'");
 
-			template for (constexpr auto I : indices)
+			template for (constexpr auto member : members)
 			{
-				if (lex.getToken() == Token::R_BRACE ||
-					(designated && lex.getTokenText() != member_name<T, I>()))
+				constexpr auto name = detail::memberName(member);
+				if (lex.getToken() == Token::R_BRACE || (designated && lex.getTokenText() != name))
 				{
-					omit_member<T, I>(data);
+					omit_member<member>(data);
 				}
 				else
 				{
-					constexpr auto member = nth_member<T, I>();
 					if (designated)
 					{
 						lex.next();

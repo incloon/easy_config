@@ -107,9 +107,14 @@ namespace ezcfg
 					, stream{ stream }
 				{}
 
-				char get()
+				char get(bool literal = false)
 				{
 					char temp = current_character;
+					if (literal)
+					{
+						current_character = stream.get();
+						return temp;
+					}
 					while (true)
 						switch (current_character = stream.get())
 						{
@@ -197,16 +202,27 @@ namespace ezcfg
 				return true;
 			}
 
-			inline char get()
-			{ return comment_filter_stream.get(); }
+			inline char get(bool literal = false)
+			{ return comment_filter_stream.get(literal); }
 
 			inline char peek()
 			{ return comment_filter_stream.peek(); }
 
-			inline char getRaw()
-			{ return base_stream->get(); }
+			int getRaw()
+			{
+				const int ch = base_stream->get();
+				if (ch == '\r' && base_stream->peek() == '\n') base_stream->get();
+				if (ch == '\r' || ch == '\n')
+				{
+					++line;
+					column = 0;
+					return '\n';
+				}
+				if (ch != std::istream::traits_type::eof()) ++column;
+				return ch;
+			}
 
-			inline char peekRaw()
+			int peekRaw()
 			{ return base_stream->peek(); }
 
 			inline void recover()
@@ -255,16 +271,19 @@ namespace ezcfg
 		{ return stream.peek() >= 'a' && stream.peek() <= 'z' || stream.peek() >= 'A' && stream.peek() <= 'Z' || stream.peek() >= '0' && stream.peek() <= '9' || stream.peek() == '_'; }
 
 		inline bool dcharSet()
-		{ return stream.peekRaw() != ' ' && stream.peekRaw() != '\t' && stream.peekRaw() != '(' && stream.peekRaw() != ')' && stream.peekRaw() != '\v' && stream.peekRaw() != '\f' && stream.peekRaw() != '\n'; }
+		{
+			const auto ch = stream.peekRaw();
+			return ch > ' ' && ch != '(' && ch != ')' && ch != '\\';
+		}
 
 
 		template<CharacterSetName name> struct CharacterSetInfo;
 
 		template<CharacterSetName set_name>
-		void recognizeCS(std::string& seq)
+		void recognizeCS(std::string& seq, bool literal = false)
 		{
 			if ((this->*CharacterSetInfo<set_name>::isInSet)())
-				do seq.push_back(stream.get());
+				do seq.push_back(stream.get(literal));
 				while ((this->*CharacterSetInfo<set_name>::isInSet)());
 			else lexError(CharacterSetInfo<set_name>::info);
 		}
@@ -299,36 +318,23 @@ namespace ezcfg
 
 		char escapeSequences()
 		{
-			if (stream.get() != '\\')
+			const auto next = [&] { return stream.get(true); };
+			if (next() != '\\')
 				lexError("Expected the character \\");
 			switch (stream.peek())
 			{
-			case 'a':
-				stream.get();
-				return '\x07';
-			case 'b':
-				stream.get();
-				return '\x08';
-			case 'f':
-				stream.get();
-				return '\x0c';
-			case 'n':
-				stream.get();
-				return '\x0a';
-			case 'r':
-				stream.get();
-				return '\x0d';
-			case 't':
-				stream.get();
-				return '\x09';
-			case 'v':
-				stream.get();
-				return '\x0b';
+			case 'a': next(); return '\a';
+			case 'b': next(); return '\b';
+			case 'f': next(); return '\f';
+			case 'n': next(); return '\n';
+			case 'r': next(); return '\r';
+			case 't': next(); return '\t';
+			case 'v': next(); return '\v';
 			case 'x':
 			{
-				stream.get();
+				next();
 				std::string result;
-				recognizeCS<HEX>(result);
+				recognizeCS<HEX>(result, true);
 				if (result.size() == 1)
 					return charToNum(result.back());
 				else
@@ -337,29 +343,20 @@ namespace ezcfg
 			default:
 				if (octalSet())
 				{
-					int result;
-					result = stream.get() - '0';
-					if (octalSet())
-					{
-						result = result * 8 + stream.get() - '0';
-						if (octalSet())
-						{
-							result = result * 8 + stream.get() - '0';
-							if (result > 255)
-								lexError("Escape character octal number out of rang!");
-						}
-					}
-					return result;
+					int result = next() - '0';
+					for (int i = 1; i < 3 && octalSet(); ++i)
+						result = result * 8 + next() - '0';
+					if (result > 255) lexError("Octal escape out of range");
+					return static_cast<char>(result);
 				}
-				else
-					return stream.get();
+				return next();
 			}
 		}
 
 
 		void recognizeCharacter()
 		{
-			if (stream.get() != '\'')
+			if (stream.get(true) != '\'')
 				lexError("Expected the character '");
 			switch (stream.peek())
 			{
@@ -373,7 +370,7 @@ namespace ezcfg
 				number = escapeSequences();
 				break;
 			default:
-				number = stream.get();
+				number = stream.get(true);
 				break;
 			}
 			if (stream.get() != '\'')
@@ -385,34 +382,42 @@ namespace ezcfg
 			if (stream.peek() != RAW_STRING_BEGIN)
 				lexError("Expected the character R\"");
 
-			std::string dchar_sequence;
-			while (dcharSet()) dchar_sequence.push_back(stream.getRaw());
+			std::string delimiter;
+			while (dcharSet())
+			{
+				if (delimiter.size() == 16) lexError("Raw string delimiter is too long");
+				delimiter.push_back(static_cast<char>(stream.getRaw()));
+			}
 			if (stream.getRaw() != '(')
 				lexError("Expected the character ( in raw string");
-			std::string temp;
 			while (true)
 			{
-				do token_text.push_back(stream.getRaw());
-				while (token_text.back() != ')');
-				while (temp.size() < dchar_sequence.size() && stream.peekRaw() != ')') temp.push_back(stream.getRaw());
-				if (temp == dchar_sequence && stream.peekRaw() == '"')
+				const int ch = stream.getRaw();
+				if (ch == std::istream::traits_type::eof()) lexError("Unterminated raw string");
+				if (ch == ')')
 				{
-					stream.getRaw();
-					token_text.pop_back();
-					stream.recover();
-					return;
+					std::size_t matched = 0;
+					while (matched < delimiter.size() && stream.peekRaw() == static_cast<unsigned char>(delimiter[matched]))
+					{
+						stream.getRaw();
+						++matched;
+					}
+					if (matched == delimiter.size() && stream.peekRaw() == '"')
+					{
+						stream.getRaw();
+						stream.recover();
+						return;
+					}
+					token_text += ')';
+					token_text.append(delimiter.data(), matched);
 				}
-				else
-				{
-					token_text += temp;
-					temp.clear();
-				}
+				else token_text.push_back(static_cast<char>(ch));
 			}
 		}
 
 		void recognizeSingleString()
 		{
-			if (stream.get() != '"')
+			if (stream.get(true) != '"')
 				lexError("Expected the character \"");
 
 			while (true)
@@ -430,7 +435,7 @@ namespace ezcfg
 					token_text.push_back(escapeSequences());
 					break;
 				default:
-					token_text.push_back(stream.get());
+					token_text.push_back(stream.get(true));
 					break;
 				}
 			}
