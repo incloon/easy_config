@@ -9,6 +9,7 @@
 #include <utility>
 #include <lexer.hpp>
 #include <meta>
+#include <enum_info.hpp>
 
 #include <string>
 #include <string_view>
@@ -498,6 +499,50 @@ namespace ezcfg
 		void parserDispatcher(T& num)
 		{ parseArithmeticCell(num); }
 
+		template<class E>
+			requires std::is_enum_v<E>
+		void parserDispatcher(E& data)
+		{
+			const bool braced = lex.option(Token::L_BRACE);
+			if (braced && lex.option(Token::R_BRACE))
+			{
+				data = E{};
+				return;
+			}
+
+			const bool absolute = lex.option(Token::SCOPE);
+			std::string spelling;
+			while (true)
+			{
+				if (lex.getToken() != Token::ID) lex.syntaxError("Expected enumerator name");
+				spelling += lex.getTokenText();
+				lex.next();
+				if (!lex.option(Token::SCOPE)) break;
+				spelling += "::";
+			}
+
+			const std::string_view full = spelling;
+			const auto separator = full.rfind("::");
+			const auto qualifier = separator == full.npos ? std::string_view{} : full.substr(0, separator);
+			const auto name = separator == full.npos ? full : full.substr(separator + 2);
+			using Info = detail::EnumInfo<E>;
+			if (Info::acceptsQualifier(qualifier, absolute))
+			{
+				for (const auto& entry : Info::entries)
+				{
+					if (entry.name != name) continue;
+					if (braced)
+					{
+						lex.option(Token::COMMA);
+						lex.match(Token::R_BRACE);
+					}
+					data = entry.value;
+					return;
+				}
+			}
+			lex.syntaxError("Unknown enumerator for destination type: " + spelling);
+		}
+
 
 
 		template<typename T, size_t n>
@@ -599,7 +644,7 @@ namespace ezcfg
 		void parserDispatcher(T&)
 		{
 			static_assert(always_false_v<T>,
-				"ezcfg: unsupported type. Use an aggregate class, arithmetic type, or a supported STL container.");
+				"ezcfg: unsupported type. Use an aggregate class, arithmetic type, enum, or a supported STL container.");
 		}
 
 		Lexer lex;

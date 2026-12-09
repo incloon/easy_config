@@ -125,7 +125,12 @@ Input is C++20 aggregate initialization, parsed at runtime:
 - `char` / `signed char` / `unsigned char` arrays accept string literals
 - Trailing commas; optional semicolon after the closing `}`
 
-Unsupported types (enum, `std::optional`, non-aggregates, …) fail at compile time with a `static_assert`.
+- Scoped and unscoped enums: `Mode::On` and `net::Mode::On` are accepted for
+  `enum class`; an unscoped enum also accepts `On` or `net::On` in its actual
+  enclosing scope. A leading `::` requires the full scope. Lookup uses the
+  destination enum, not C++ aliases, using declarations, or numeric casts.
+
+Unsupported types (`std::optional`, non-aggregates, …) fail at compile time with a `static_assert`.
 
 ### Remaining differences from C++
 

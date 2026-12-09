@@ -127,7 +127,11 @@ public:
 - `char` / `signed char` / `unsigned char` 数组可用字符串字面量
 - 允许尾逗号；结尾 `}` 后的分号可省略
 
-enum、`std::optional`、非聚合类型会在编译期 `static_assert`。
+- 支持普通枚举和 `enum class`：后者可写 `Mode::On` 或 `net::Mode::On`；
+  普通枚举也可写 `On` 或其外围作用域中的 `net::On`。加前导 `::` 时必须写完整作用域。
+  枚举查找以目标类型为准，不解析 C++ 别名、`using` 声明或数字强制转换。
+
+`std::optional`、非聚合类型等不支持的类型会在编译期触发 `static_assert`。
 
 ### 与 C++ 仍不同的地方
 
