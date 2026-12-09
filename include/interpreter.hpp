@@ -169,6 +169,14 @@ namespace ezcfg
 				return std::as_const(value);
 		}
 
+		template<class T, class... Parents>
+		static consteval bool supportsValueRead()
+		{
+			return std::is_move_constructible_v<T>
+				&& (!usesOrdinaryDispatch<T>() || std::is_default_constructible_v<T>)
+				&& supportsConstructorStorage<T, Parents...>();
+		}
+
 		// An overload can accept T& even when its nested storage cannot be parsed.
 		template<class T, class... Parents>
 		static consteval bool supportsConstructorStorage()
@@ -201,9 +209,9 @@ namespace ezcfg
 			else if constexpr (requires { typename T::mapped_type; })
 			{
 				using Entry = std::pair<typename T::key_type, typename T::mapped_type>;
-				return std::is_default_constructible_v<Entry>
-					&& std::is_constructible_v<typename T::value_type, Entry&&>
-					&& supportsConstructorStorage<Entry, Parents..., T>();
+				return std::is_constructible_v<typename T::value_type, Entry&&>
+					&& supportsValueRead<typename T::key_type, Parents..., T>()
+					&& supportsValueRead<typename T::mapped_type, Parents..., T>();
 			}
 			else if constexpr (requires { typename T::first_type; typename T::second_type; })
 			{
@@ -211,15 +219,13 @@ namespace ezcfg
 				using Second = std::decay_t<typename T::second_type>;
 				return !std::is_reference_v<typename T::first_type> && !std::is_reference_v<typename T::second_type>
 					&& std::is_assignable_v<T&, T> && std::is_constructible_v<T, First&&, Second&&>
-					&& std::is_default_constructible_v<First> && std::is_default_constructible_v<Second>
-					&& supportsConstructorStorage<First, Parents..., T>()
-					&& supportsConstructorStorage<Second, Parents..., T>();
+					&& supportsValueRead<First, Parents..., T>()
+					&& supportsValueRead<Second, Parents..., T>();
 			}
 			else if constexpr (requires { typename T::value_type; } && !std::is_same_v<T, std::string>)
 			{
 				using Element = typename T::value_type;
-				return std::is_default_constructible_v<Element> && std::is_constructible_v<Element, Element&&>
-					&& supportsConstructorStorage<Element, Parents..., T>();
+				return supportsValueRead<Element, Parents..., T>();
 			}
 			else
 				return true;
@@ -500,88 +506,73 @@ namespace ezcfg
 			lex.match(Token::R_BRACE);
 		}
 
-		template<typename CellT, typename T>
-		void parseDynamicArray(T& dynamic_array)
+		template<class T>
+		T readValue()
+		{
+			if constexpr (usesOrdinaryDispatch<T>() && std::is_default_constructible_v<T>)
+			{
+				T value{};
+				parserDispatcher(value);
+				return value;
+			}
+			else if constexpr (!usesOrdinaryDispatch<T>() && std::is_class_v<T> &&
+				!std::is_abstract_v<T> && std::is_destructible_v<T>)
+			{
+				beginConstructor<T>();
+				return constructAutomatic<T>(false);
+			}
+			else
+				lex.syntaxError("Cannot read a standalone value of this type");
+		}
+
+		template<class Container, class Append>
+		void parseItems(Container& out, Append append)
 		{
 			lex.match(Token::L_BRACE);
-			typename std::decay<CellT>::type temp;
-			dynamic_array.clear();
-			if (lex.getToken() != Token::R_BRACE)
+			out.clear();
+			while (lex.getToken() != Token::R_BRACE)
 			{
-				parserDispatcher(temp);
-				dynamic_array.push_back(std::move(temp));
-				while (lex.getToken() == Token::COMMA)
-				{
-					if (lex.next() == Token::R_BRACE)
-						break;
-					parserDispatcher(temp);
-					dynamic_array.push_back(std::move(temp));
-				}
+				append();
+				if (!lex.option(Token::COMMA)) break;
 			}
 			lex.match(Token::R_BRACE);
 		}
 
-        template<typename CellT, typename T>
-        void parseForwardList(T& forward_list)
-        {
-            lex.match(Token::L_BRACE);
-            typename std::decay<CellT>::type temp;
-            forward_list.clear();
-            if (lex.getToken() != Token::R_BRACE)
-            {
-                parserDispatcher(temp);
-                auto it = forward_list.insert_after(forward_list.before_begin(), std::move(temp));
-                while (lex.getToken() == Token::COMMA)
-                {
-                    if (lex.next() == Token::R_BRACE)
-                        break;
-                    parserDispatcher(temp);
-                    it = forward_list.insert_after(it, std::move(temp));
-                }
-            }
-            lex.match(Token::R_BRACE);
-        }
-
-        template<typename CellT, typename T>
-		void parseSet(T& set)
+		template<class Sequence>
+		void parseDynamicArray(Sequence& out)
 		{
-			lex.match(Token::L_BRACE);
-			typename std::decay<CellT>::type temp;
-			set.clear();
-			if (lex.getToken() != Token::R_BRACE)
-			{
-				parserDispatcher(temp);
-				set.emplace(std::move(temp));
-				while (lex.getToken() == Token::COMMA)
-				{
-					if (lex.next() == Token::R_BRACE)
-						break;
-					parserDispatcher(temp);
-					set.emplace(std::move(temp));
-				}
-			}
-			lex.match(Token::R_BRACE);
+			parseItems(out, [&] { out.push_back(readValue<typename Sequence::value_type>()); });
 		}
 
-		template<typename CellT1, typename CellT2, typename T>
-		void parseMap(T& map)
+		template<class List>
+		void parseForwardList(List& out)
+		{
+			auto tail = out.before_begin();
+			parseItems(out, [&] { tail = out.insert_after(tail, readValue<typename List::value_type>()); });
+		}
+
+		template<class Set>
+		void parseSet(Set& out)
+		{
+			parseItems(out, [&] { out.emplace(readValue<typename Set::value_type>()); });
+		}
+
+		template<class First, class Second>
+		auto readPair()
 		{
 			lex.match(Token::L_BRACE);
-			std::pair<CellT1, CellT2> pair;
-			map.clear();
-			if (lex.getToken() == Token::L_BRACE)
-			{
-				parserDispatcher(pair);
-				map.emplace(std::move(pair));
-				while (lex.getToken() == Token::COMMA)
-				{
-					if (lex.next() != Token::L_BRACE)
-						break;
-					parserDispatcher(pair);
-					map.emplace(std::move(pair));
-				}
-			}
+			auto first = readValue<std::decay_t<First>>();
+			lex.match(Token::COMMA);
+			auto second = readValue<std::decay_t<Second>>();
+			lex.option(Token::COMMA);
 			lex.match(Token::R_BRACE);
+			return std::pair{std::move(first), std::move(second)};
+		}
+
+		template<class Map>
+		void parseMap(Map& out)
+		{
+			parseItems(out, [&] { out.emplace(readPair<typename Map::key_type, typename Map::mapped_type>()); });
 		}
 
 
@@ -746,69 +737,59 @@ namespace ezcfg
 
 		template<typename T, typename A>
 		void parserDispatcher(std::vector<T, A>& vector)
-		{ parseDynamicArray<T>(vector); }
+		{ parseDynamicArray(vector); }
 
 		template<typename T, typename A>
 		void parserDispatcher(std::deque<T, A>& deque)
-		{ parseDynamicArray<T>(deque); }
+		{ parseDynamicArray(deque); }
 
 		template<typename T, typename A>
 		void parserDispatcher(std::list<T, A>& list)
-		{ parseDynamicArray<T>(list); }
+		{ parseDynamicArray(list); }
 
 		template<typename T, typename A>
 		void parserDispatcher(std::forward_list<T, A>& forward_list)
-		{ parseForwardList<T>(forward_list); }
+		{ parseForwardList(forward_list); }
 
 
 
 		template<typename T, typename C, typename A>
 		void parserDispatcher(std::set<T, C, A>& set)
-		{ parseSet<T>(set); }
+		{ parseSet(set); }
 
 		template<typename T, typename C, typename A>
 		void parserDispatcher(std::multiset<T, C, A>& set)
-		{ parseSet<T>(set); }
+		{ parseSet(set); }
 
 		template<typename T, typename H, typename C, typename A>
 		void parserDispatcher(std::unordered_set<T, H, C, A>& set)
-		{ parseSet<T>(set); }
+		{ parseSet(set); }
 
 		template<typename T, typename H, typename C, typename A>
 		void parserDispatcher(std::unordered_multiset<T, H, C, A>& set)
-		{ parseSet<T>(set); }
+		{ parseSet(set); }
 
 
 
 		template<typename T1, typename T2>
 		void parserDispatcher(std::pair<T1, T2>& pair)
-		{
-			lex.match(Token::L_BRACE);
-			typename std::decay<T1>::type a;
-			parserDispatcher(a);
-			lex.match(Token::COMMA);
-			typename std::decay<T2>::type b;
-			parserDispatcher(b);
-			lex.option(Token::COMMA);
-			lex.match(Token::R_BRACE);
-			pair = std::pair<T1, T2>{ std::move(a), std::move(b) };
-		}
+		{ pair = readPair<T1, T2>(); }
 
 		template<typename T1, typename T2, typename C, typename A>
 		void parserDispatcher(std::map<T1, T2, C, A>& map)
-		{ parseMap<T1, T2>(map); }
+		{ parseMap(map); }
 
 		template<typename T1, typename T2, typename C, typename A>
 		void parserDispatcher(std::multimap<T1, T2, C, A>& map)
-		{ parseMap<T1, T2>(map); }
+		{ parseMap(map); }
 
 		template<typename T1, typename T2, typename H, typename C, typename A>
 		void parserDispatcher(std::unordered_map<T1, T2, H, C, A>& map)
-		{ parseMap<T1, T2>(map); }
+		{ parseMap(map); }
 
 		template<typename T1, typename T2, typename H, typename C, typename A>
 		void parserDispatcher(std::unordered_multimap<T1, T2, H, C, A>& map)
-		{ parseMap<T1, T2>(map); }
+		{ parseMap(map); }
 
 
 

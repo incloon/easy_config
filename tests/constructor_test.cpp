@@ -293,3 +293,27 @@ TEST_CASE("construction rejects known borrowing destinations")
 	ezcfg::Interpreter span("{}", false);
 	checkParseError("borrowing type", [&] { span.construct<std::span<const int>>(); });
 }
+
+TEST_CASE("container values can use constructors without a default constructor")
+{
+	struct Batch
+	{
+		std::vector<Single> values;
+		explicit Batch(std::vector<Single> entries) : values(std::move(entries)) {}
+	};
+	ezcfg::Interpreter itp("{{7}, {8},}; {{1, {9}},}; {{10}, 11}; {{{12}}}", false);
+	std::vector<Single> values;
+	std::map<int, MoveOnly> mapped;
+	std::pair<Single, int> pair{Single(0), 0};
+	itp.parse(values, mapped, pair);
+	REQUIRE(values.size() == 2);
+	CHECK(values[0].value == 7);
+	CHECK(values[1].value == 8);
+	REQUIRE(mapped.at(1).value);
+	CHECK(*mapped.at(1).value == 9);
+	CHECK(pair.first.value == 10);
+	CHECK(pair.second == 11);
+	const auto batch = itp.construct<Batch>();
+	REQUIRE(batch.values.size() == 1);
+	CHECK(batch.values[0].value == 12);
+}

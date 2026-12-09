@@ -220,3 +220,26 @@ TEST_CASE("invalid designators do not clear fields skipped by mistake")
 		CHECK(data.z == 6);
 	}
 }
+
+TEST_CASE("each container element starts with its own defaults")
+{
+	struct Entry
+	{
+		int id;
+		int value = 9;
+		auto operator<=>(const Entry&) const = default;
+	};
+	const char* source = "{{.id = 1, .value = 21}, {.id = 2},}";
+	const auto verify = [&](auto entries) {
+		ezcfg::Interpreter(source, false).parse(entries);
+		auto it = entries.begin();
+		REQUIRE(it != entries.end());
+		CHECK(it++->value == 21);
+		REQUIRE(it != entries.end());
+		CHECK(it++->value == 9);
+		CHECK(it == entries.end());
+	};
+	verify(std::vector<Entry>{});
+	verify(std::forward_list<Entry>{});
+	verify(std::set<Entry>{});
+}
