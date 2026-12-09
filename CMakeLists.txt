@@ -4,7 +4,7 @@
 #  SPDX-License-Identifier: MIT       #
 #######################################
 
-cmake_minimum_required(VERSION 3.15)
+cmake_minimum_required(VERSION 3.30)
 project(easy_config VERSION 0.0.1 LANGUAGES CXX)
 
 if(CMAKE_SYSTEM_NAME STREQUAL Linux)
@@ -30,7 +30,9 @@ target_compile_options(interpreter INTERFACE -freflection)
 
 add_library(ezcfg::ezcfg ALIAS interpreter)
 
-if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
-	enable_testing()
-	add_subdirectory(tests)
+if(PROJECT_IS_TOP_LEVEL)
+	include(CTest)
+	if(BUILD_TESTING)
+		add_subdirectory(tests)
+	endif()
 endif()
