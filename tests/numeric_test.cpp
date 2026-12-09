@@ -112,5 +112,38 @@ TEST_CASE("invalid or undefined numeric inputs report ParseError")
 	CHECK_THROWS_AS(ezcfg::Interpreter("1e100", false).parse(integer), ezcfg::ParseError);
 }
 
+TEST_CASE("numeric token boundaries are checked even when parsing successive values")
+{
+	for (const char* source : {"1e2.3", "0b10.11", "0xffu.5", "0xE+1", "1.0f'a'"})
+	{
+		INFO(source);
+		double value = 42;
+		CHECK_THROWS_AS(ezcfg::Interpreter(source, false).parse(value), ezcfg::ParseError);
+		CHECK(value == 42);
+	}
+
+	ezcfg::Interpreter input("1e2 .3; 0xE + 1", false);
+	double first{}, second{};
+	int third{};
+	input.parse(first, second, third);
+	CHECK(first == 100);
+	CHECK(second == .3);
+	CHECK(third == 15);
+	CHECK_FALSE(input);
+}
+
+TEST_CASE("floating literals round to zero on underflow without accepting overflow")
+{
+	compare("1.0e-50f", static_cast<float>(1.0e-50L));
+	compare("-1.0e-50f", -static_cast<float>(1.0e-50L));
+	compare("0x1p-150f", static_cast<float>(0x1p-150L));
+	compare("0x1.01p-150f", static_cast<float>(0x1.01p-150L));
+	compare(".00001e-99999", 0.0);
+	compare("-1e-999999999999999999999999L", -0.0L);
+	compare("0x0p999999999999999999999999L", 0.0L);
+	CHECK_THROWS_AS(ezcfg::Interpreter("0x1p99999", false).parseExpression(), ezcfg::ParseError);
+	CHECK_THROWS_AS(ezcfg::Interpreter(".01e999999999999999999999999f", false).parseExpression(), ezcfg::ParseError);
+}
+
 #undef INITIALIZER
 #undef COMPARE

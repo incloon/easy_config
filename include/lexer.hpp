@@ -457,14 +457,51 @@ namespace ezcfg
 			current_token = Token::INT;
 		}
 
+		static bool floatUnderflow(std::string_view digits, std::chars_format format)
+		{
+			const bool hex = format == std::chars_format::hex;
+			const auto marker = digits.find_first_of(hex ? "pP" : "eE");
+			const auto significand = digits.substr(0, marker);
+			const auto first = significand.find_first_not_of("0.");
+			if (first == significand.npos) return true;
+
+			unsigned long long exponent = 0;
+			bool negative = false;
+			if (marker != digits.npos)
+			{
+				auto text = digits.substr(marker + 1);
+				negative = text.starts_with('-');
+				if (negative || text.starts_with('+')) text.remove_prefix(1);
+				const auto result = std::from_chars(text.data(), text.data() + text.size(), exponent);
+				if (result.ec == std::errc::result_out_of_range) return negative;
+			}
+
+			const auto dot = significand.find('.');
+			const auto before = dot == significand.npos ? significand.size() : dot;
+			const auto unit = hex ? 4u : 1u;
+			// Called only for out-of-range values: distinguishing below/above one
+			// does not require the exact magnitude within the first nonzero digit.
+			if (first > before)
+				return negative || exponent / unit < first - before;
+			const auto place = before - first - 1;
+			return negative && (exponent / unit > place ||
+				(exponent / unit == place && exponent % unit != 0));
+		}
+
 		template<class T>
 		void readFloat(std::string_view digits, std::chars_format format)
 		{
 			T value;
 			const auto end = digits.data() + digits.size();
 			const auto result = std::from_chars(digits.data(), end, value, format);
-			if (result.ec == std::errc::result_out_of_range) lexError("Floating-point literal out of range");
-			if (result.ec != std::errc{} || result.ptr != end) lexError("Invalid floating-point literal");
+			if (result.ptr != end || result.ec == std::errc::invalid_argument)
+				lexError("Invalid floating-point literal");
+			if (result.ec == std::errc::result_out_of_range)
+			{
+				if (!floatUnderflow(digits, format))
+					lexError("Floating-point literal out of range");
+				value = T{};
+			}
 			number = value;
 			current_token = Token::FLOAT;
 		}
@@ -517,6 +554,14 @@ namespace ezcfg
 			}
 			const auto suffix_start = token_text.size();
 			while (identifierSet()) token_text.push_back(stream.get());
+			const int following = stream.peek();
+			// A dot, a digit separator, or an exponent sign can continue a C++
+			// preprocessing-number even if it cannot continue a valid literal.
+			if (following == '.' || following == '\'' ||
+				(base == 16 && !exponent && token_text.size() == suffix_start &&
+					(token_text.ends_with('e') || token_text.ends_with('E')) &&
+					(following == '+' || following == '-')))
+				lexError("Invalid numeric literal");
 			const std::string_view spelling = token_text;
 			const auto digits = spelling.substr(prefix, suffix_start - prefix);
 			const auto suffix = spelling.substr(suffix_start);
