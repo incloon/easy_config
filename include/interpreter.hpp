@@ -39,10 +39,10 @@ namespace ezcfg
 			: lex{ str, is_file }
 		{}
 
-		bool loadFile(const std::string& file)
+		[[nodiscard]] bool loadFile(const std::string& file)
 		{ return lex.loadFile(file); }
 
-		bool loadSource(const std::string& source)
+		[[nodiscard]] bool loadSource(const std::string& source)
 		{ return lex.loadSource(source); }
 
 		template<typename T>

@@ -25,7 +25,7 @@ TEST_CASE("lex")
 	REQUIRE(args.argc() > 1);
 
 	ezcfg::Lexer lex;
-	lex.loadFile(args.argv()[1]);
+	REQUIRE(lex.loadFile(args.argv()[1]));
 
 	REQUIRE(lex);
 	REQUIRE(lex.getToken() == ezcfg::Token::SCOPE);
@@ -155,6 +155,33 @@ TEST_CASE("lexer reloads from files and strings with pending lookahead")
 	REQUIRE(lex.loadFile(file));
 	REQUIRE(lex.getToken() == ezcfg::Token::SCOPE);
 	checkErrorLocation([&] { lex.match(ezcfg::Token::INT); }, file, 1, 6);
+}
+
+TEST_CASE("failed reloads discard the old token, cursor and partial new input")
+{
+	ezcfg::Lexer lex;
+	const auto checkEmpty = [&] {
+		CHECK_FALSE(lex);
+		CHECK(lex.getToken() == ezcfg::Token::END);
+		CHECK(lex.getTokenText().empty());
+		CHECK(lex.currentFilename().empty());
+		CHECK(lex.getLineNum() == 1);
+		CHECK(lex.getColumnNum() == 1);
+		CHECK(lex.next() == ezcfg::Token::END);
+	};
+
+	REQUIRE(lex.loadSource("\n old pending"));
+	CHECK_FALSE(lex.loadFile("no_such_file_ezcfg.cfg"));
+	checkEmpty();
+	REQUIRE(lex.loadSource("old pending"));
+	CHECK_FALSE(lex.loadSource(""));
+	checkEmpty();
+	REQUIRE(lex.loadSource("old pending"));
+	checkErrorLocation([&] { (void)lex.loadSource("\n  0b2 unexpected"); }, "string", 2, 3);
+	checkEmpty();
+
+	REQUIRE(lex.loadSource("42"));
+	CHECK(static_cast<int>(lex.getNumber()) == 42);
 }
 
 TEST_CASE("lexer distinguishes all input bytes from EOF and raw-string syntax")

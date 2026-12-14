@@ -581,6 +581,32 @@ namespace ezcfg
 			}
 		}
 
+		bool discardInput()
+		{
+			stream = {};
+			file_name.clear();
+			token_start = {};
+			current_token = Token::END;
+			token_text.clear();
+			return false;
+		}
+
+		bool startInput(std::string source, std::string filename)
+		{
+			stream.reset(std::move(source));
+			file_name = std::move(filename);
+			try
+			{
+				next();
+				return true;
+			}
+			catch (const ParseError&)
+			{
+				discardInput();
+				throw;
+			}
+		}
+
 	public:
 		Lexer() = default;
 
@@ -590,10 +616,10 @@ namespace ezcfg
 				throw ParseError(is_file ? str : "string", 1, 1, is_file ? "Cannot open file" : "Empty source");
 		}
 
-		bool loadFile(const std::string& file)
+		[[nodiscard]] bool loadFile(const std::string& file)
 		{
 			std::ifstream input(file, std::ios::binary);
-			if (!input) return false;
+			if (!input) return discardInput();
 
 			std::string source;
 			for (char buffer[8192]; input;)
@@ -601,21 +627,14 @@ namespace ezcfg
 				input.read(buffer, sizeof buffer);
 				source.append(buffer, static_cast<std::size_t>(input.gcount()));
 			}
-			if (input.bad() || !input.eof()) return false;
-
-			stream.reset(std::move(source));
-			file_name = file;
-			next();
-			return true;
+			if (input.bad() || !input.eof()) return discardInput();
+			return startInput(std::move(source), file);
 		}
 
-		bool loadSource(const std::string& source)
+		[[nodiscard]] bool loadSource(const std::string& source)
 		{
-			if (source.empty()) return false;
-			stream.reset(source);
-			file_name = "string";
-			next();
-			return true;
+			if (source.empty()) return discardInput();
+			return startInput(source, "string");
 		}
 
 		Token next()
