@@ -49,6 +49,30 @@ TEST_CASE("enums match named enumerators in their reflected scopes")
 	CHECK(modes == std::vector<Mode>{Mode::On, Mode::Off});
 }
 
+TEST_CASE("invalid enumerators point to their spelling, not the following token")
+{
+	using lib_config::net::Mode;
+	for (const std::string& source : std::vector<std::string>{
+		"\n  Mode::Missing", "{\n  ::Mode::On,}", "\n  Wrong::On\n  ;", "\n  Mode::" + std::string(500, 'a') + "tail"})
+	{
+		INFO(source);
+		Mode mode = Mode::Off;
+		try
+		{
+			ezcfg::Interpreter(source, false).parse(mode);
+			FAIL("Expected ParseError");
+		}
+		catch (const ezcfg::ParseError& error)
+		{
+			CHECK(error.line() == 2);
+			CHECK(error.column() == 3);
+			CHECK(error.message().find("Unknown enumerator") != std::string::npos);
+			CHECK(error.message().find("tail") == std::string::npos);
+		}
+		CHECK(mode == Mode::Off);
+	}
+}
+
 TEST_CASE("enums reject unknown names and mismatched qualifiers")
 {
 	using lib_config::net::Mode;

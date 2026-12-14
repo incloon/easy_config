@@ -678,6 +678,8 @@ namespace ezcfg
 				return;
 			}
 
+			const auto line = lex.getLineNum();
+			const auto column = lex.getColumnNum();
 			const bool absolute = lex.option(Token::SCOPE);
 			std::string spelling;
 			while (true)
@@ -708,7 +710,8 @@ namespace ezcfg
 					return;
 				}
 			}
-			lex.syntaxError("Unknown enumerator for destination type: " + spelling);
+			throw ParseError(lex.currentFilename(), line, column,
+				"Syntax error: Unknown enumerator for destination type: " + detail::tokenPreview(spelling));
 		}
 
 
