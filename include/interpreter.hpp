@@ -238,7 +238,9 @@ namespace ezcfg
 			{
 				if constexpr (sizeof...(Parsed) < Required)
 					lex.syntaxError("Too few constructor arguments");
-				else if constexpr (requires { T{std::forward<Parsed>(parsed)...}; })
+				// Never instantiate a dangling return, even when beginConstructor rejects it at runtime.
+				else if constexpr (!detail::is_borrowing_constructor_target_v<std::remove_cv_t<T>>
+					&& requires { T{std::forward<Parsed>(parsed)...}; })
 				{
 					lex.next();
 					if (top_level) lex.option(Token::SEMICOLON);

@@ -294,6 +294,30 @@ TEST_CASE("construction rejects known borrowing destinations")
 	checkParseError("borrowing type", [&] { span.construct<std::span<const int>>(); });
 }
 
+TEST_CASE("typed construction rejects borrowed storage inside standard value types")
+{
+	using ViewEntry = std::pair<std::string_view, int>;
+	using RefEntry = std::pair<const int&, int>;
+	using Views = std::vector<std::string_view>;
+	using Nested = std::map<std::string_view, std::array<int, 2>>;
+
+	ezcfg::Interpreter entry(R"({"temporary", 1})", false);
+	checkParseError("borrowing type", [&] { entry.constructWith<ViewEntry, const std::string&, int>(); });
+	ezcfg::Interpreter refs("{1, 2}", false);
+	checkParseError("borrowing type", [&] { refs.constructWith<RefEntry, const int&, int>(); });
+	ezcfg::Interpreter views(R"({"temporary"})", false);
+	checkParseError("borrowing type", [&] { views.constructWith<Views, std::string>(); });
+	ezcfg::Interpreter nested("{}", false);
+	checkParseError("borrowing type", [&] { nested.constructWith<std::tuple<std::optional<Nested>>>(); });
+	ezcfg::Interpreter list("{1, 2}", false);
+	checkParseError("borrowing type", [&] { list.constructWith<std::initializer_list<int>, int, int>(); });
+
+	ezcfg::Interpreter owned(R"({"owned", 4})", false);
+	const auto copy = owned.constructWith<std::pair<std::string, int>, const std::string&, int>();
+	CHECK(copy.first == "owned");
+	CHECK(copy.second == 4);
+}
+
 TEST_CASE("container values can use constructors without a default constructor")
 {
 	struct Batch

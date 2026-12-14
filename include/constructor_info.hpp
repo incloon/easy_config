@@ -5,13 +5,20 @@
 \***************************************/
 #pragma once
 
+#include <container_info.hpp>
+
 #include <cstddef>
+#include <expected>
+#include <functional>
 #include <initializer_list>
 #include <meta>
-#include <type_traits>
-#include <functional>
+#include <optional>
 #include <span>
 #include <string_view>
+#include <tuple>
+#include <type_traits>
+#include <utility>
+#include <variant>
 
 namespace ezcfg::detail
 {
@@ -68,7 +75,18 @@ namespace ezcfg::detail
 	inline constexpr bool is_initializer_list_v<std::initializer_list<T>> = true;
 
 	template<class T>
-	inline constexpr bool is_borrowing_constructor_target_v = false;
+	inline constexpr bool is_borrowing_constructor_target_v = std::is_reference_v<T> || is_initializer_list_v<T>;
+
+	// Inspect stored values, not comparators, allocators or constructor parameter types.
+	template<class T>
+		requires is_container_v<T>
+	inline constexpr bool is_borrowing_constructor_target_v<T> =
+		is_borrowing_constructor_target_v<std::remove_cv_t<typename T::value_type>>;
+
+	template<template<class...> class C, class... Ts>
+		requires is_one_of_v<C<Ts...>, std::pair, std::tuple, std::optional, std::variant, std::expected>
+	inline constexpr bool is_borrowing_constructor_target_v<C<Ts...>> =
+		(is_borrowing_constructor_target_v<std::remove_cv_t<Ts>> || ...);
 
 	template<class T>
 	inline constexpr bool is_borrowing_constructor_target_v<std::reference_wrapper<T>> = true;
