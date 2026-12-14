@@ -6,31 +6,49 @@
 #pragma once
 
 #include <aggregate_info.hpp>
+#include <container_info.hpp>
 #include <enum_info.hpp>
 
 #include <charconv>
 #include <cmath>
-#include <deque>
-#include <forward_list>
 #include <limits>
-#include <list>
-#include <map>
-#include <set>
 #include <stdexcept>
-#include <unordered_map>
-#include <unordered_set>
+#include <type_traits>
 #include <utility>
-#include <vector>
 
 namespace ezcfg
 {
 	namespace detail
 	{
-		template<template<class...> class Container>
-		struct ContainerTag {};
-
-		template<template<class...> class C, template<class...> class... Ts>
-		inline constexpr bool oneOfContainers = (std::is_same_v<ContainerTag<C>, ContainerTag<Ts>> || ...);
+		// Check the original types before overload resolution can convert a leaf to bool or string.
+		template<class T, class... Parents>
+		consteval bool canSerialize()
+		{
+			using U = std::remove_cvref_t<T>;
+			if constexpr (std::is_arithmetic_v<U> || std::is_enum_v<U> || std::is_same_v<U, std::string>)
+				return true;
+			else if constexpr (std::is_array_v<U>)
+				return canSerialize<std::remove_extent_t<U>, Parents...>();
+			else if constexpr (is_container_v<U>)
+				return canSerialize<typename U::value_type, Parents...>();
+			else if constexpr (is_specialization_v<U, std::pair>)
+				return canSerialize<typename U::first_type, Parents...>() && canSerialize<typename U::second_type, Parents...>();
+			else if constexpr (std::is_class_v<U> && std::is_aggregate_v<U>)
+			{
+				// A tree can contain a vector of its own type.
+				if constexpr (!(std::is_same_v<U, Parents> || ...))
+				{
+					template for (constexpr auto member : aggregateMembers<U>())
+					{
+						using Member = [:std::meta::type_of(member):];
+						if constexpr (!canSerialize<Member, Parents..., U>()) return false;
+					}
+				}
+				return true;
+			}
+			else
+				return false;
+		}
 
 		class CppWriter
 		{
@@ -132,7 +150,8 @@ namespace ezcfg
 			}
 
 			template<class Range>
-			void writeRange(const Range& values)
+				requires (std::is_array_v<Range> || is_container_v<Range>)
+			void write(const Range& values)
 			{
 				output += '{';
 				bool first = true;
@@ -143,18 +162,6 @@ namespace ezcfg
 				}
 				output += '}';
 			}
-
-			template<class T, std::size_t N>
-			void write(const T (&values)[N]) { writeRange(values); }
-
-			template<class T, std::size_t N>
-			void write(const std::array<T, N>& values) { writeRange(values); }
-
-			template<template<class...> class C, class... Ts>
-				requires oneOfContainers<C, std::vector, std::deque, std::list, std::forward_list,
-					std::set, std::multiset, std::unordered_set, std::unordered_multiset,
-					std::map, std::multimap, std::unordered_map, std::unordered_multimap>
-			void write(const C<Ts...>& values) { writeRange(values); }
 
 			template<class A, class B>
 			void write(const std::pair<A, B>& value)
@@ -167,7 +174,7 @@ namespace ezcfg
 			}
 
 			template<class T>
-				requires (std::is_class_v<T> && std::is_aggregate_v<T>)
+				requires (std::is_class_v<T> && std::is_aggregate_v<T> && !is_container_v<T>)
 			void write(const T& value)
 			{
 				static constexpr auto members = aggregateMembers<T>();
@@ -190,6 +197,7 @@ namespace ezcfg
 	}
 
 	template<class T>
+		requires (detail::canSerialize<T>())
 	std::string serialize(const T& value)
 	{
 		return detail::CppWriter{}(value);

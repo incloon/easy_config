@@ -42,6 +42,23 @@ namespace serialization_sample
 namespace
 {
 	template<class T>
+	concept Serializable = requires(const T& value) { ezcfg::serialize(value); };
+
+	struct ImplicitFlag
+	{
+		ImplicitFlag() = default;
+		operator bool() const { return true; }
+	};
+
+	struct Endpoint { const char* host; int port; };
+	struct Tree { int id; std::vector<Tree> children; };
+
+	static_assert(!Serializable<const char*>);
+	static_assert(!Serializable<ImplicitFlag>);
+	static_assert(!Serializable<Endpoint>);
+	static_assert(!Serializable<std::map<int, std::vector<Endpoint>>>);
+
+	template<class T>
 	T roundTrip(const T& original)
 	{
 		const auto text = ezcfg::serialize(original);
@@ -82,6 +99,13 @@ TEST_CASE("C++ serialization round-trips nested data with lossless literals")
 	CHECK(roundTrip(std::numeric_limits<float>::denorm_min()) == std::numeric_limits<float>::denorm_min());
 	CHECK(roundTrip(std::numeric_limits<double>::max()) == std::numeric_limits<double>::max());
 	CHECK(roundTrip(std::numeric_limits<long double>::denorm_min()) == std::numeric_limits<long double>::denorm_min());
+}
+
+TEST_CASE("serialization retains character arrays, booleans and recursive aggregates")
+{
+	CHECK(ezcfg::serialize("ab") == R"({'a', 'b', '\000'})");
+	CHECK(ezcfg::serialize(true) == "true");
+	CHECK(ezcfg::serialize(Tree{1, {{2, {}}}}) == "{.id = 1, .children = {{.id = 2, .children = {}}}}");
 }
 
 TEST_CASE("serialization uses the first enum name and rejects unrepresentable values")
