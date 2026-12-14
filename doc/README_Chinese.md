@@ -8,134 +8,184 @@
 
 中文 | [English](../README.md)
 
-`easy_config` 是一个纯头文件 C++ 库，用于读写 C++ 风格的配置文本。它通过 C++26
-静态反射直接获取结构体的成员名称和类型，不需要注册字段或生成代码。
+**把初始化列表从 `.cpp` 剪到 `.cfg`，保留原来的 C++ 类型。** `easy_config` 用 C++26
+静态反射读取成员名、枚举项和构造函数签名。无需注册字段、生成代码或维护另一份配置结构。
+运行时只解析[初始化语法的一个子集](#语法边界)，不调用编译器。
 
-## 快速开始
+## 同一段鼓点，给编译器和解析器各读一次
+
+假设鼓机用 480 个 tick 表示一拍。把下面这段初始化列表保存为 `beat.cfg`，不要加变量名：
+
+```cpp
+{
+    {.tick = 0,       .drum = Drum::kick},
+    {.tick = 480 / 2, .drum = Drum::hat, .velocity = 100 * 3 / 5},
+    {.tick = 480,     .drum = Drum::snare},
+}
+```
+
+第二下落在半拍处，力度是默认值的六成。程序只需要知道什么是一次击打。
+把下面的代码保存为 `beat.cpp`：
 
 ```cpp
 #include <interpreter.hpp>
 #include <serializer.hpp>
 #include <iostream>
 #include <stdexcept>
-#include <string>
 #include <vector>
 
-struct Config {
-    unsigned port = 80;
-    std::string name;
-    std::vector<std::string> peers;
+enum class Drum { kick, hat, snare };
+
+struct Hit {
+    unsigned tick;
+    Drum drum;
+    unsigned char velocity = 100;
+    bool operator==(const Hit&) const = default;
 };
 
 int main() {
-    ezcfg::Interpreter input(R"cfg({
-        .port = 8000 + 80,
-        .name = "demo",
-        .peers = {"localhost",},
-    })cfg", false);
-
-    Config config{};
-    input.parse(config);
+    ezcfg::Interpreter input("beat.cfg");
+    std::vector<Hit> hits;
+    input.parse(hits);
     if (input) throw std::runtime_error("Unexpected trailing input");
-    std::cout << ezcfg::serialize(config) << '\n';
+
+    for (const auto& hit : hits)
+        std::cout << ezcfg::serialize(hit) << '\n';
 }
 ```
 
-如果配置文本保存在文件中，改用 `ezcfg::Interpreter input("app.cfg");` 即可。
+在仓库根目录放好这两个文件，用 **GCC 16.1 或更新版本**运行：
 
-## 环境要求与接入
+```sh
+g++ -std=c++26 -freflection -Iinclude beat.cpp -o beat
+./beat
+```
 
-需要 **GCC 16.1 或更新版本**，启用 `-std=c++26 -freflection`。若使用 CMake，
-需要 **3.30 或更新版本**；在应用项目中加入本库：
+```text
+{.tick = 0u, .drum = Drum::kick, .velocity = 100}
+{.tick = 240u, .drum = Drum::hat, .velocity = 60}
+{.tick = 480u, .drum = Drum::snare, .velocity = 100}
+```
+
+这里没有 `Hit` 的读写函数，也没有字符串到 `Drum` 的映射表。写出时，算式已经求值，
+省略的成员有了实际值，枚举仍是可读的名字。`operator==` 只用于下面的对照实验。
+
+**让编译器当裁判。** 把下面这几行插到 `main` 的末尾，重新编译并运行。C++ 编译器和
+`easy_config` 现在读取的是同一个文件，程序会逐字段比较二者得到的值。
+
+```cpp
+const std::vector<Hit> compiled =
+#include "beat.cfg"
+;
+if (compiled != hits) throw std::runtime_error("Different beats");
+```
+
+这段 `#include` 只用于对照自己编写的可信样例。实际加载配置时请去掉它：之后修改
+`beat.cfg` 只需重新运行程序，无需编译。可以试试：
+
+- 把 `480 / 2` 改成 `480 / 3`，第二下移到第 160 个 tick。
+- 把力度换成 `300`。在 8 位 `unsigned char` 上，解析器会报告窄化错误，而不是写入 44。
+- 在 `Hit` 末尾加一个 `bool muted = false;` 并重新编译。不改配置文件或读写代码，
+  每行输出就会多出 `.muted = false`。
+
+## 让构造函数校验配置
+
+存得进一个字节，不代表是合法的鼓机参数。假设一次连击要求力度在 1 到 127 之间、
+击打次数至少为 1。把约束写进类型，解析器只负责读参数：
+
+```cpp
+#include <interpreter.hpp>
+#include <stdexcept>
+#include <vector>
+
+struct Roll {
+    const unsigned velocity, count;
+    explicit Roll(unsigned v, unsigned n = 1) : velocity(v), count(n) {
+        if (v == 0 || v > 127 || n == 0)
+            throw std::invalid_argument("Invalid drum roll");
+    }
+};
+
+int main() {
+    ezcfg::Interpreter input("{100}; {60, 2 * 2}; {{90}, {80, 3}}", false);
+    const auto single = input.construct<Roll>();
+    const auto fill = input.constructWith<Roll, unsigned, unsigned>();
+    std::vector<Roll> rolls;
+    input.parse(rolls);
+    return !input && single.count == 1 && fill.count == 4 &&
+           rolls.size() == 2 && rolls[1].velocity == 80 ? 0 : 1;
+}
+```
+
+`Roll` 没有默认构造函数，两个成员都是 `const`。解析器仍能直接创建它，也能逐个构造
+`vector` 的元素。把 `{100}` 换成 `{200}`，抛出的是 `Roll` 自己的 `std::invalid_argument`。
+
+- `construct<T>()` 推断唯一可访问、未删除的构造函数，不计拷贝和移动构造。可以省略有默认值的尾部参数。
+- `constructWith<T, Args...>()` 明确指定读入的类型与个数，实际的 `T{...}` 由编译器决定。
+  遇到重载、构造函数模板、可变参数或列表构造函数时用它。例如，接收 `std::initializer_list<int>`
+  的类可以用 `constructWith<T, int, int>()` 读取 `{1, 2}`。
+- `parse(T&)` 也可替换已有的、构造函数可推断且可赋值的对象。非聚合类不能用 `.member` 指定初始化。
+- 参数是解析器持有的临时值。结果必须拷贝或接管它们。库会拒绝以 `string_view`、`span`、
+  `reference_wrapper` 或 `initializer_list` 本身作为结果，也检查标准容器、`pair`、`tuple`、
+  `optional`、`variant` 和 `expected` 中嵌套的借用类型与引用。自定义类是否保存了指针或视图仍需由作者保证。
+
+## 接入项目
+
+这是纯头文件库，没有外部运行时依赖。使用 CMake 3.30 或更新版本时，目标会传递头文件路径、
+C++26 和 `-freflection` 选项：
 
 ```cmake
 add_subdirectory(third/easy_config)
 target_link_libraries(my_app PRIVATE ezcfg::ezcfg)
 ```
 
-目标会传递头文件路径和编译选项，本库没有外部运行时依赖。不使用 CMake 时，
-可以把示例保存为仓库根目录下的 `demo.cpp`，然后执行：
+## 读取、更新和报错
 
-```sh
-g++ -std=c++26 -freflection -Iinclude demo.cpp -o demo
-./demo
-```
-
-## 读取配置
-
-| API | 行为 |
+| 接口 | 行为 |
 | --- | --- |
-| `Interpreter(path)` / `Interpreter(text, false)` | 从文件或内联文本加载。文件无法读取或内联文本为空时抛出 `ezcfg::ParseError`。 |
-| `loadFile(path)` / `loadSource(text)` | 切换输入。文件无法读取或内联文本为空时返回 `false`；非法词法输入仍可能抛出异常。 |
-| `parse(value)` / `parse(a, b, ...)` | 依次读出一个或多个值，写入已有对象。顶层值之后可以有分号；连续的算术表达式用分号分隔。 |
-| `parseExpression()` | 求值并返回 `ezcfg::ArithmeticT`，可转换为目标数值类型，也可用 `visit` 查看实际求值类型。 |
-| `static_cast<bool>(input)` | `true` 表示还有未读 token。`parse` 成功不代表输入已经读完。 |
+| `Interpreter(path)` / `Interpreter(text, false)` | 从文件或内联文本开始读取。文件无法读取、内联文本为空或首个 token 非法时抛出 `ezcfg::ParseError`。 |
+| `loadFile(path)` / `loadSource(text)` | 换一份输入。文件无法读取或内联文本为空时返回 `false`；加载时遇到词法错误会抛出异常。两种失败都会清空输入，不能继续读旧内容。 |
+| `parse(value)` / `parse(a, b, ...)` | 依次写入一个或多个已有对象。顶层值可带分号；连续的算术表达式用分号分隔。 |
+| `parseExpression()` | 求值并返回 `ezcfg::ArithmeticT`，可转换为数值类型，也可用 `visit` 查看实际求值类型。 |
+| `static_cast<bool>(input)` | `true` 表示还有未读 token。读取单份配置时，别忘了像鼓机示例那样检查尾随输入。 |
 
-`ParseError` 提供 `file()`、`line()`、`column()` 和 `message()`。
-行号和字节列号都从 1 开始；内联文本的文件名显示为 `string`。
+**原地更新不等于重新初始化。** 假设 `Hit` 当前的力度为 80。再读入 `{.drum = Drum::hat}` 时，
+`velocity` 有默认成员初始化器，因此保留 **80**，不会回到 100；`tick` 没有默认成员初始化器，
+因此变为 0。新建的容器元素各自从自己的默认值开始。解析中途出错不会回滚已经完成的写入。
+要安全替换正在使用的配置，请先读入新对象，确认没有尾随输入后再替换。
 
-`parse` 会原地更新聚合对象和容器。被省略且有默认成员初始化器的字段**保留当前值**，
-不会重新执行初始化器；其他被省略的字段做值初始化。容器的新元素各自使用自己的默认值，
-不会继承上一项。解析出错时，已读入的字段或元素可能已经更新。若只想在完全成功时替换旧配置，
-请先读入新对象，并检查没有尾随输入，再替换。
+`ParseError` 提供 `file()`、`line()`、`column()` 和 `message()`。行号和字节列号从 1 开始；
+内联文本的文件名为 `string`。未知枚举项的错误指向限定名开头，不是后面的逗号。
+诊断默认只显示字符串的字节数。仅在调试非敏感数据时使用 `input.setDiagnosticStringPreview(true)`；
+预览最多取前 64 个字节，转义控制字节，截断时加 `...`。
 
-### 构造非聚合类
+## 语法边界
 
-```cpp
-#include <interpreter.hpp>
+| 类别 | 支持的写法与限制 |
+| --- | --- |
+| 聚合 | 位置初始化或 `.member = value`、`.member { value }`。同一层不能混用；指定项可跳过字段，但必须按声明顺序且不能重复。支持尾逗号。嵌套列表不能省略花括号，不支持有基类的聚合。 |
+| 数值 | 布尔、单字节字符、十进制、二进制、十六进制、前导零八进制整数，以及十进制或十六进制的 `float`、`double`、`long double`。支持数字分隔符和标准类型后缀，不支持扩展浮点类型和自定义字面量。 |
+| 表达式 | `+`、`-`、`*`、`/`、`%`、逗号和括号，遵循 C++ 优先级与算术转换。列表中的逗号表达式要加括号。花括号初始化检查窄化；除零、有符号溢出和浮点运算溢出报错。浮点字面量下溢可舍入到带符号的零。 |
+| 字符串 | 普通字符串、`R"tag(...)tag"` 原始字符串和相邻字符串拼接。字符与字符串按字节处理，`\x` 保留低字节，未知转义保留被转义的字符。不支持 Unicode 前缀和通用字符转义。 |
+| 枚举 | 根据目标类型匹配，`music::Drum::hat` 与 `Drum::hat` 都可以。普通枚举还允许裸枚举项和外围作用域限定。前导 `::` 要求完整作用域。不解析别名、`using` 声明或数字到枚举的强制转换。 |
+| 定长数组 | 原生数组和 `std::array` 未写出的尾部元素做值初始化。`char`、`signed char`、`unsigned char` 原生数组还可用字符串初始化，须留出结尾空字符的位置。 |
+| 标准库 | `std::string`、`pair`、`vector`、`deque`、`list`、`forward_list` 以及有序和无序的 `set`、`map` 及其 multi 变体。序列和集合读 `{a, b}`，映射读 `{{key, value}, ...}`，不模拟完整的容器构造函数集。 |
+| 词法 | ASCII 标识符。`//`、`/* ... */` 和字面量外的 `#` 可作注释。反斜杠紧接换行才会续行。不支持声明、预处理指令、变量、函数调用或类型转换。 |
 
-class Port {
-public:
-    explicit Port(unsigned value) : value_(value) {}
-    unsigned value() const { return value_; }
-private:
-    unsigned value_;
-};
+## 写出与往返
 
-int main() {
-    ezcfg::Interpreter input("{8080}; {8081}", false);
-    auto first = input.construct<Port>();
-    auto second = input.constructWith<Port, unsigned>();
-    return first.value() == 8080 && second.value() == 8081 && !input ? 0 : 1;
-}
-```
+`<serializer.hpp>` 中的 `ezcfg::serialize(value)` 写出规范化的初始化文本。聚合按声明顺序写出
+全部成员；无序容器沿用迭代顺序。往返保留值，不保留原有注释、算式或排版。
 
-- `construct<T>()` 在只有一个可访问、未删除的构造函数时推断签名，不计拷贝和移动构造。
-  有默认值的尾部参数可以省略。
-- 有多个候选或签名不能推断时，例如构造函数模板、可变参数和 `initializer_list`，使用
-  `constructWith<T, Args...>()`。库按指定的类型与个数读参数，实际的 `T{...}` 由编译器决定。
-  例如构造函数接收 `std::initializer_list<int>` 时，可用 `constructWith<T, int, int>()` 读取 `{1, 2}`。
-- 可赋值且能推断构造函数的类，也可以用 `parse(T&)` 先构造再替换旧对象。
-  不可赋值的类则使用返回新对象的接口。非聚合类不能使用 `.member` 指定初始化。
-- 构造参数是解析器持有的临时值。结果必须拷贝或接管这些值，不能保留指向它们的引用、
-  指针或视图。库会拒绝已知的借用类型（`std::reference_wrapper`、`std::span` 和
-  `std::basic_string_view`），但无法判断自定义类型是否会借用。
+写出端会在编译期检查成员和容器元素的类型。请用 `std::string` 保存文本；`const char*`
+不会被当成布尔值写出。非有限浮点数和没有对应枚举项的值会抛出 `std::domain_error`。
+库无法从任意类的私有状态还原构造参数，因此不提供 `Roll` 这类非聚合对象的通用写出功能。
 
-## 语法与限制
-
-- 聚合可以使用位置初始化或指定初始化（`.member = value`、`.member { value }`）。指定项要按
-  成员声明顺序，同一层不能和位置初始化混用。嵌套列表要写完整花括号，不支持带基类的聚合。
-- 支持标准整数、浮点（`float`、`double`、`long double`）、布尔、字符和字符串字面量，
-  以及相邻字符串拼接、原始字符串、`//`、`/* */` 和续行。不支持 Unicode 前缀、扩展浮点类型
-  和用户自定义字面量后缀。
-- 表达式支持 `+`、`-`、`*`、`/`、`%`、逗号和括号。花括号初始化拒绝窄化；有符号溢出和除零
-  会报错。浮点字面量下溢时可以舍入到带符号的零，溢出则报错。
-- 枚举按目标类型查找。`enum class` 可写 `net::Mode::On` 或 `Mode::On`；普通枚举还可写裸枚举名
-  或用外围作用域限定。前导 `::` 要求完整作用域；不解析 C++ 别名、`using` 或数字强制转换。
-- 定长数组（包括 `std::array`）可以只初始化前缀，其余元素做值初始化。`char`、`signed char`、
-  `unsigned char` 数组还可以使用字符串字面量。支持 `std::string`、`pair`、`vector`、`deque`、
-  `list`、`forward_list`，以及有序和无序的 `set`、`map` 及其 multi 变体。
-
-## 写出配置
-
-`<serializer.hpp>` 中的 `ezcfg::serialize(value)` 会将受支持的标量、枚举、聚合和容器输出为
-规范化的初始化文本。聚合成员按声明顺序全部写出；无序容器使用自身的迭代顺序。往返保留的是值，
-不保留注释、表达式和原始排版。非有限浮点数和没有对应枚举项的值不能写出；库不提供基于构造函数的
-自定义类通用序列化。
+读写两端共用[聚合成员](../include/aggregate_info.hpp)和[枚举项](../include/enum_info.hpp)的反射信息。
+编译期用 `^^T` 查询类型，`template for` 展开逐成员处理；运行时[词法分析器](../include/lexer.hpp)
+记录输入位置，[解析器](../include/interpreter.hpp)按目标类型读值，[写出器](../include/serializer.hpp)按同一声明顺序生成文本。
 
 ## 运行测试
-
-在仓库根目录执行，确保 `g++` 指向 GCC 16.1 或更新版本：
 
 ```sh
 cmake -S . -B build -DCMAKE_CXX_COMPILER=g++
@@ -143,9 +193,9 @@ cmake --build build --parallel
 ctest --test-dir build --output-on-failure
 ```
 
-独立构建测试会拉取 doctest。可用 `-DBUILD_TESTING=OFF` 跳过测试依赖，或用
-`-DFETCHCONTENT_SOURCE_DIR_DOCTEST=/path/to/doctest` 指定本地的固定版本源码。
-只想跑编译器数值对照测试时，执行 `ctest --test-dir build -R numeric_test --output-on-failure`。
+独立构建测试会获取 doctest。可用 `-DBUILD_TESTING=OFF` 跳过，或用
+`-DFETCHCONTENT_SOURCE_DIR_DOCTEST=/path/to/doctest` 指定本地源码。
+只运行与编译器对照的数值测试：`ctest --test-dir build -R numeric_test --output-on-failure`。
 
 ## 许可证
 

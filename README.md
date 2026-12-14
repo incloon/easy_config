@@ -8,153 +8,209 @@
 
 English | [中文](doc/README_Chinese.md)
 
-`easy_config` is a header-only C++ library for reading and writing C++-style
-configuration text. It uses C++26 static reflection to derive field names and
-types from your own structs. No field registration or code generation is needed.
+**Move the initializer list from `.cpp` to `.cfg`. Keep the C++ types.**
+`easy_config` uses C++26 static reflection to discover member names, enumerators,
+and constructor signatures. No field registration, code generation, or second
+schema. At runtime it parses a [subset of initializer syntax](#syntax-and-limits)
+without invoking a compiler.
 
-## Quick start
+## One drum beat, two readers
+
+Suppose a drum machine counts 480 ticks per beat. Save this initializer list
+as `beat.cfg`, without a variable declaration:
+
+```cpp
+{
+    {.tick = 0,       .drum = Drum::kick},
+    {.tick = 480 / 2, .drum = Drum::hat, .velocity = 100 * 3 / 5},
+    {.tick = 480,     .drum = Drum::snare},
+}
+```
+
+The hi-hat lands halfway through the beat at 60% of the default velocity.
+All the program needs to define is what a hit looks like. Save this as `beat.cpp`:
 
 ```cpp
 #include <interpreter.hpp>
 #include <serializer.hpp>
 #include <iostream>
 #include <stdexcept>
-#include <string>
 #include <vector>
 
-struct Config {
-    unsigned port = 80;
-    std::string name;
-    std::vector<std::string> peers;
+enum class Drum { kick, hat, snare };
+
+struct Hit {
+    unsigned tick;
+    Drum drum;
+    unsigned char velocity = 100;
+    bool operator==(const Hit&) const = default;
 };
 
 int main() {
-    ezcfg::Interpreter input(R"cfg({
-        .port = 8000 + 80,
-        .name = "demo",
-        .peers = {"localhost",},
-    })cfg", false);
-
-    Config config{};
-    input.parse(config);
+    ezcfg::Interpreter input("beat.cfg");
+    std::vector<Hit> hits;
+    input.parse(hits);
     if (input) throw std::runtime_error("Unexpected trailing input");
-    std::cout << ezcfg::serialize(config) << '\n';
+
+    for (const auto& hit : hits)
+        std::cout << ezcfg::serialize(hit) << '\n';
 }
 ```
 
-To read the same text from a file instead, use `ezcfg::Interpreter input("app.cfg");`.
+With both files in the repository root and **GCC 16.1 or newer**, run:
 
-## Requirements and integration
+```sh
+g++ -std=c++26 -freflection -Iinclude beat.cpp -o beat
+./beat
+```
 
-Use **GCC 16.1 or newer** with `-std=c++26 -freflection`. With CMake, use
-**3.30 or newer** and add the repository to your application:
+```text
+{.tick = 0u, .drum = Drum::kick, .velocity = 100}
+{.tick = 240u, .drum = Drum::hat, .velocity = 60}
+{.tick = 480u, .drum = Drum::snare, .velocity = 100}
+```
+
+There is no reader or writer for `Hit` to maintain, and no lookup table for
+`Drum`. The output shows the evaluated expressions and the defaults, with the
+enum names intact. `operator==` is only needed for the experiment below.
+
+**Let the compiler check the result.** Insert these lines at the end of `main`,
+then rebuild and run. The C++ compiler and `easy_config` now read the very same
+file, and the program compares the results member by member.
+
+```cpp
+const std::vector<Hit> compiled =
+#include "beat.cfg"
+;
+if (compiled != hits) throw std::runtime_error("Different beats");
+```
+
+Only use that `#include` for a trusted test fixture you wrote yourself. Remove
+it for normal use: you can now edit `beat.cfg` and rerun without recompiling.
+A few things to try:
+
+- Change `480 / 2` to `480 / 3`. The hi-hat moves to tick 160.
+- Change the velocity to `300`. With an 8-bit `unsigned char`, the parser
+  reports a narrowing conversion instead of storing 44.
+- Add `bool muted = false;` to the end of `Hit` and recompile. Each output line
+  gains `.muted = false` without a change to the file or the I/O code.
+
+## Let a constructor enforce the rules
+
+A number can fit in a byte and still make no sense to the drum machine.
+Suppose a roll needs a velocity from 1 to 127 and at least one stroke. Put the
+rules in the type and let the parser supply the arguments:
+
+```cpp
+#include <interpreter.hpp>
+#include <stdexcept>
+#include <vector>
+
+struct Roll {
+    const unsigned velocity, count;
+    explicit Roll(unsigned v, unsigned n = 1) : velocity(v), count(n) {
+        if (v == 0 || v > 127 || n == 0)
+            throw std::invalid_argument("Invalid drum roll");
+    }
+};
+
+int main() {
+    ezcfg::Interpreter input("{100}; {60, 2 * 2}; {{90}, {80, 3}}", false);
+    const auto single = input.construct<Roll>();
+    const auto fill = input.constructWith<Roll, unsigned, unsigned>();
+    std::vector<Roll> rolls;
+    input.parse(rolls);
+    return !input && single.count == 1 && fill.count == 4 &&
+           rolls.size() == 2 && rolls[1].velocity == 80 ? 0 : 1;
+}
+```
+
+`Roll` has no default constructor and both members are `const`. The parser can
+still construct it directly or as an element of a `vector`. Change `{100}` to
+`{200}` and you get `Roll`'s own `std::invalid_argument`.
+
+- `construct<T>()` infers a single accessible, non-deleted constructor, excluding
+  copy and move constructors. Trailing arguments with defaults may be omitted.
+- `constructWith<T, Args...>()` specifies the types and number of values to read.
+  The compiler resolves `T{...}`. Use it for overloads, constructor templates,
+  variadic constructors, or list constructors. For a class taking an
+  `std::initializer_list<int>`, use `constructWith<T, int, int>()` for `{1, 2}`.
+- `parse(T&)` can replace an assignable object with an inferable constructor.
+  Designators such as `.member` are only for aggregates.
+- Arguments are temporary parser-owned values. The result must copy or take
+  ownership of them. The library rejects `string_view`, `span`, `reference_wrapper`,
+  and `initializer_list` as results. It also checks for borrowed types and references
+  nested in supported containers, `pair`, `tuple`, `optional`, `variant`, and
+  `expected`. It cannot tell whether a custom class stores a pointer or view.
+
+## Integration
+
+The library is header-only and has no external runtime dependencies. With CMake
+3.30 or newer, the target supplies the include directory, C++26 and `-freflection`:
 
 ```cmake
 add_subdirectory(third/easy_config)
 target_link_libraries(my_app PRIVATE ezcfg::ezcfg)
 ```
 
-The target supplies the include directory and compiler flags. The library has
-no external runtime dependencies. To compile the example without CMake, save it
-as `demo.cpp` in the repository root and run:
-
-```sh
-g++ -std=c++26 -freflection -Iinclude demo.cpp -o demo
-./demo
-```
-
-## Reading input
+## Reading, updating, and reporting errors
 
 | API | Behavior |
 | --- | --- |
-| `Interpreter(path)` / `Interpreter(text, false)` | Open a file or read inline text. An unreadable file or empty inline text throws `ezcfg::ParseError`. |
-| `loadFile(path)` / `loadSource(text)` | Replace the input. An unreadable file or empty inline text returns `false`; malformed tokens can still throw. |
-| `parse(value)` / `parse(a, b, ...)` | Read one value, or several in sequence, into existing objects. Top-level values may be followed by a semicolon; use semicolons to separate arithmetic expressions. |
-| `parseExpression()` | Evaluate an arithmetic expression and return `ezcfg::ArithmeticT`. Convert the result to a numeric type or use `visit` to inspect its evaluated type. |
-| `static_cast<bool>(input)` | `true` if an unread token remains. A successful `parse` does not require end of input. |
+| `Interpreter(path)` / `Interpreter(text, false)` | Start reading a file or inline text. An unreadable file, empty inline text, or invalid first token throws `ezcfg::ParseError`. |
+| `loadFile(path)` / `loadSource(text)` | Switch inputs. An unreadable file or empty inline text returns `false`; a lexical error during loading throws. Both failures leave the input empty, with no old tokens to consume. |
+| `parse(value)` / `parse(a, b, ...)` | Read one or more values into existing objects. Top-level values may end in a semicolon; separate consecutive arithmetic expressions with semicolons. |
+| `parseExpression()` | Evaluate an expression and return `ezcfg::ArithmeticT`. Convert it to a number or use `visit` to inspect its evaluated type. |
+| `static_cast<bool>(input)` | `true` if an unread token remains. For a single configuration, check for trailing input as in the drum machine example. |
+
+**Updating is not reinitializing.** Suppose a `Hit` currently has velocity 80.
+Read `{.drum = Drum::hat}` into it and `velocity` stays **80**, not 100, because
+it has a default member initializer. `tick` has no such initializer, so it becomes
+zero. New container elements start with their own defaults. Errors do not roll
+back earlier writes. To replace a live configuration safely, parse into a fresh
+object and check for trailing input before publishing it.
 
 `ParseError` exposes `file()`, `line()`, `column()`, and `message()`. Lines and
-byte columns are 1-based; inline text is reported as `string`.
-
-`parse` updates aggregates and containers in place. An omitted aggregate member
-with a default member initializer **keeps its current value**; the initializer
-is not run again. Other omitted members are value-initialized. New container
-elements are read independently, with their own defaults. An error can leave
-previously read fields or elements updated. To replace a live configuration only
-on success, parse into a fresh object and check for trailing input first.
-
-### Non-aggregate classes
-
-```cpp
-#include <interpreter.hpp>
-
-class Port {
-public:
-    explicit Port(unsigned value) : value_(value) {}
-    unsigned value() const { return value_; }
-private:
-    unsigned value_;
-};
-
-int main() {
-    ezcfg::Interpreter input("{8080}; {8081}", false);
-    auto first = input.construct<Port>();
-    auto second = input.constructWith<Port, unsigned>();
-    return first.value() == 8080 && second.value() == 8081 && !input ? 0 : 1;
-}
-```
-
-- `construct<T>()` infers one accessible, non-deleted constructor, excluding
-  copy and move constructors. It accepts omitted trailing default arguments.
-- Use `constructWith<T, Args...>()` for overloads and signatures that cannot
-  be inferred, such as constructor templates, variadic constructors, and
-  `initializer_list`. The supplied types and arity tell the parser what to
-  read; the compiler performs `T{...}`. For a list constructor taking
-  `std::initializer_list<int>`, use `constructWith<T, int, int>()` for `{1, 2}`.
-- `parse(T&)` can construct and assign a replacement for an assignable class
-  with an inferable constructor. Use the returning API for non-assignable
-  classes. `.member` cannot be used to construct a non-aggregate class.
-- Constructor arguments are temporary parser-owned values. The result must
-  copy or take ownership of them, not store references, pointers, or views into
-  them. Known borrowing targets (`std::reference_wrapper`, `std::span`, and
-  `std::basic_string_view`) are rejected. This cannot be inferred for custom types.
+byte columns are 1-based; inline text is reported as `string`. Unknown enumerators
+are diagnosed at the start of the qualified name, not at the following comma.
+String diagnostics show only the byte count by default. For non-sensitive data,
+`input.setDiagnosticStringPreview(true)` enables previews. Previews take at most
+64 input bytes, escape control bytes and mark truncation with `...`.
 
 ## Syntax and limits
 
-- Aggregates support positional lists or designators (`.member = value`,
-  `.member { value }`). Designators must follow declaration order and cannot be
-  mixed with positional entries in one list. Nested lists need explicit braces;
-  aggregates with base classes are not supported.
-- Literals support standard integer and floating-point types (`float`, `double`,
-  `long double`), booleans, characters, and strings. Adjacent strings concatenate;
-  raw strings, `//`, `/* */`, and line splices are supported. Unicode prefixes,
-  extended floating-point types, and user-defined suffixes are not supported.
-- Expressions support `+`, `-`, `*`, `/`, `%`, comma, and parentheses. The parser
-  checks narrowing in brace initializers, signed overflow, and division by zero.
-  Floating-point literals can round to signed zero on underflow; overflowing
-  literals are rejected.
-- Enums are resolved within the destination type: `net::Mode::On` or `Mode::On`
-  for a scoped enum; an unscoped enum additionally allows its bare enumerator or
-  enclosing scope. A leading `::` requires the full scope. There is no C++ alias
-  or `using` lookup and no numeric enum cast syntax.
-- Fixed arrays, including `std::array`, allow partial initialization; remaining
-  elements are value-initialized. `char`, `signed char`, and `unsigned char` arrays
-  can also be initialized from string literals. Supported library types include
-  `std::string`, `pair`, `vector`, `deque`, `list`, `forward_list`, and the ordered
-  and unordered `set` and `map` families, including their multi variants.
+| Category | Supported syntax and limits |
+| --- | --- |
+| Aggregates | Positional entries or `.member = value` and `.member { value }`. Do not mix the two styles in one list. Designators may skip fields but must be unique and in declaration order. Trailing commas are allowed. Nested lists need braces; aggregates with base classes are not supported. |
+| Numbers | Booleans, single-byte characters, decimal, binary, hexadecimal and leading-zero octal integers, decimal or hexadecimal `float`, `double` and `long double`. Digit separators and standard type suffixes are supported, but not extended floating types or user-defined suffixes. |
+| Expressions | `+`, `-`, `*`, `/`, `%`, comma and parentheses with C++ precedence and arithmetic conversions. Parenthesize comma expressions inside lists. Braced initialization checks narrowing. Division by zero, signed overflow and floating-point arithmetic overflow are errors. Floating literals may underflow to signed zero. |
+| Strings | Ordinary strings, `R"tag(...)tag"` raw strings and adjacent string concatenation. Characters and strings are byte-oriented. `\x` keeps the low byte; unknown escapes keep the escaped character. No Unicode prefixes or universal character escapes. |
+| Enums | Lookup starts from the destination type: both `music::Drum::hat` and `Drum::hat` can match. Unscoped enums also accept a bare name or enclosing scope. A leading `::` requires the full scope. No alias or `using` lookup or numeric enum casts. |
+| Fixed arrays | Omitted trailing elements of native arrays and `std::array` are value-initialized. Native `char`, `signed char` and `unsigned char` arrays also accept strings with space for the terminating null. |
+| Library types | `std::string`, `pair`, `vector`, `deque`, `list`, `forward_list`, ordered and unordered `set` and `map` families including multi variants. Sequences and sets read `{a, b}`, maps read `{{key, value}, ...}`. These are value lists, not the full container constructor sets. |
+| Lexing | ASCII identifiers. `//`, `/* ... */` and `#` outside literals introduce comments. Only a backslash immediately followed by a newline splices lines. No declarations, preprocessor directives, variables, function calls or casts. |
 
-## Writing values
+## Writing and round trips
 
-`ezcfg::serialize(value)` from `<serializer.hpp>` produces normalized initializer
-text for supported scalars, enums, aggregates, and containers. It writes all
-aggregate members in declaration order and uses the iteration order of unordered
-containers. It preserves values, not comments, expressions, or original formatting.
-Non-finite floats and enum values with no named enumerator are rejected. There is
-no generic writer for constructor-based user classes.
+`ezcfg::serialize(value)` from `<serializer.hpp>` writes normalized initializer
+text. Aggregates include all members in declaration order. Unordered containers
+use their iteration order. Round trips preserve values, not comments, expressions,
+or formatting.
+
+The writer checks member and element types at compile time. Use `std::string`
+for text; a `const char*` will not silently turn into a boolean. Non-finite
+floats and enum values without a named enumerator throw `std::domain_error`.
+There is no generic way to reconstruct constructor arguments from private state,
+so constructor-based classes like `Roll` have no automatic writer.
+
+Both directions share reflected [aggregate members](include/aggregate_info.hpp)
+and [enumerators](include/enum_info.hpp). At compile time `^^T` supplies type
+information and `template for` expands member handling. At runtime the
+[lexer](include/lexer.hpp) tracks positions, the [parser](include/interpreter.hpp)
+reads values by destination type, and the [writer](include/serializer.hpp)
+uses the same declaration order.
 
 ## Running tests
-
-From the repository root, with `g++` pointing to GCC 16.1 or newer:
 
 ```sh
 cmake -S . -B build -DCMAKE_CXX_COMPILER=g++
@@ -162,10 +218,9 @@ cmake --build build --parallel
 ctest --test-dir build --output-on-failure
 ```
 
-A standalone test build fetches doctest. Use `-DBUILD_TESTING=OFF` to skip that
-dependency or `-DFETCHCONTENT_SOURCE_DIR_DOCTEST=/path/to/doctest` to use a local
-checkout of the pinned version. Run `ctest --test-dir build -R numeric_test
---output-on-failure` to run only the compiler comparison tests.
+A standalone test build fetches doctest. Use `-DBUILD_TESTING=OFF` to skip it
+or `-DFETCHCONTENT_SOURCE_DIR_DOCTEST=/path/to/doctest` for a local checkout.
+To run only the compiler comparisons: `ctest --test-dir build -R numeric_test --output-on-failure`.
 
 ## License
 
