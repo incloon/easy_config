@@ -19,6 +19,36 @@
 
 namespace ezcfg
 {
+	namespace detail
+	{
+		inline std::string tokenPreview(std::string_view text)
+		{
+			constexpr std::size_t limit = 64;
+			constexpr char hex[] = "0123456789ABCDEF";
+			std::string preview;
+			for (unsigned char ch : text.substr(0, limit))
+			{
+				switch (ch)
+				{
+				case '\n': preview += "\\n"; break;
+				case '\r': preview += "\\r"; break;
+				case '\t': preview += "\\t"; break;
+				case '\\': preview += "\\\\"; break;
+				default:
+					if (ch >= ' ' && ch <= '~') preview += static_cast<char>(ch);
+					else
+					{
+						preview += "\\x";
+						preview += hex[ch >> 4];
+						preview += hex[ch & 15];
+					}
+				}
+			}
+			if (text.size() > limit) preview += "...";
+			return preview;
+		}
+	}
+
 	class Lexer
 	{
 		static constexpr int eof = std::char_traits<char>::eof();
@@ -705,7 +735,10 @@ namespace ezcfg
 				else if (decimalSet())
 					recognizeNum();
 				else
-					lexError(std::string("Undefined symbol : ") + static_cast<char>(ch));
+				{
+					const auto byte = static_cast<char>(ch);
+					lexError("Undefined symbol: " + detail::tokenPreview({&byte, 1}));
+				}
 				return current_token;
 			}
 		}
@@ -768,23 +801,21 @@ namespace ezcfg
 			return current_token != Token::END;
 		}
 
+		void setDiagnosticStringPreview(bool enabled) { preview_strings = enabled; }
+
 		[[noreturn]] void syntaxError(const std::string& info)
 		{
 			std::string token_desc = tokenToString(current_token);
-			switch (current_token)
+			if (current_token == Token::STR)
 			{
-			case Token::INT:
-			case Token::FLOAT:
-				throw ParseError(file_name, getLineNum(), getColumnNum(),
-					"Syntax error: " + info + " (current token is " + token_desc + " " + token_text + ")");
-			case Token::ID:
-			case Token::STR:
-				throw ParseError(file_name, getLineNum(), getColumnNum(),
-					"Syntax error: " + info + " (current token is " + token_desc + " value is " + token_text + ")");
-			default:
-				throw ParseError(file_name, getLineNum(), getColumnNum(),
-					"Syntax error: " + info + " (current token is " + token_desc + ")");
+				token_desc += " of " + std::to_string(token_text.size()) + " bytes";
+				if (preview_strings) token_desc += " preview: " + detail::tokenPreview(token_text);
 			}
+			else if (current_token == Token::ID || current_token == Token::INT || current_token == Token::FLOAT)
+				token_desc += " " + detail::tokenPreview(token_text);
+
+			throw ParseError(file_name, getLineNum(), getColumnNum(),
+				"Syntax error: " + info + " (current token is " + token_desc + ")");
 		}
 
 		[[noreturn]] void lexError(const std::string& info)
@@ -820,6 +851,7 @@ namespace ezcfg
 		Location token_start;
 
 		Token current_token = Token::END;
+		bool preview_strings = false;
 		std::string token_text;
 		ArithmeticT number{ 0 };
 	};

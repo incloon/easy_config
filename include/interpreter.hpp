@@ -102,6 +102,9 @@ namespace ezcfg
 		explicit operator bool() const
 		{ return static_cast<bool>(lex); }
 
+		void setDiagnosticStringPreview(bool enabled)
+		{ lex.setDiagnosticStringPreview(enabled); }
+
 	private:
 		struct NonOrdinaryDispatch {};
 

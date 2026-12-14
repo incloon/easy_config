@@ -119,6 +119,40 @@ TEST_CASE("wrong member name reports location")
 	}
 }
 
+TEST_CASE("diagnostics hide string values unless bounded previews are explicitly enabled")
+{
+	const auto diagnostic = [](const std::string& source, bool preview = false) {
+		ezcfg::Interpreter input;
+		if (preview) input.setDiagnosticStringPreview(true);
+		try
+		{
+			const bool loaded = input.loadSource(source);
+			REQUIRE(loaded);
+			int value{};
+			input.parse(value);
+			FAIL("Expected ParseError");
+		}
+		catch (const ezcfg::ParseError& error)
+		{
+			return std::string(error.what());
+		}
+		return std::string{};
+	};
+
+	const auto hidden = diagnostic(R"("secret-token")");
+	CHECK(hidden.find("secret") == std::string::npos);
+	CHECK(hidden.find("12 bytes") != std::string::npos);
+	const auto shown = diagnostic(R"("one\n\000\t)" + std::string(500, 'a') + R"(secret")", true);
+	CHECK(shown.find(R"(one\n\x00\t)") != std::string::npos);
+	CHECK(shown.find('\n') == std::string::npos);
+	CHECK(shown.find("...") != std::string::npos);
+	CHECK(shown.find("secret") == std::string::npos);
+	const auto name = diagnostic(std::string(500, 'a') + "tail");
+	CHECK(name.find("aaa...") != std::string::npos);
+	CHECK(name.find("tail") == std::string::npos);
+	CHECK(diagnostic(std::string(1, '\x1b')).find("\\x1B") != std::string::npos);
+}
+
 TEST_CASE("arithmetic field errors use the expression start")
 {
 	ezcfg::Interpreter itp("{\r\n  .x = 1 / 0\r\n}", false);
