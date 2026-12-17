@@ -6,7 +6,7 @@
 [![GCC 16.1+](https://img.shields.io/badge/GCC-16.1%2B%20--freflection-brightgreen.svg)](https://gcc.gnu.org/gcc-16/changes.html)
 [![Header-only](https://img.shields.io/badge/header--only-yes-brightgreen.svg)](include/)
 
-English | [中文](doc/README_Chinese.md)
+English | [中文](doc/README_Chinese.md) | [Run in Compiler Explorer](https://godbolt.org/z/vhaMdnPzK) | [Examples](examples/) | [Wiki](https://github.com/incloon/easy_config/wiki)
 
 **Move the initializer list from `.cpp` to `.cfg`. Keep the C++ types.**
 `easy_config` uses C++26 static reflection to discover member names, enumerators,

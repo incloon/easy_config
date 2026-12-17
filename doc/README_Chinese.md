@@ -6,7 +6,7 @@
 [![GCC 16.1+](https://img.shields.io/badge/GCC-16.1%2B%20--freflection-brightgreen.svg)](https://gcc.gnu.org/gcc-16/changes.html)
 [![Header-only](https://img.shields.io/badge/header--only-yes-brightgreen.svg)](../include/)
 
-中文 | [English](../README.md)
+中文 | [English](../README.md) | [在 Compiler Explorer 运行](https://godbolt.org/z/vhaMdnPzK) | [示例](../examples/) | [Wiki](https://github.com/incloon/easy_config/wiki)
 
 **把初始化列表从 `.cpp` 剪到 `.cfg`，保留原来的 C++ 类型。** `easy_config` 用 C++26
 静态反射读取成员名、枚举项和构造函数签名。无需注册字段、生成代码或维护另一份配置结构。
