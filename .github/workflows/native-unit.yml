@@ -1,0 +1,68 @@
+name: Windows and macOS
+
+on:
+  push:
+    branches:
+      - CICD
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: GCC on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            shell: msys2 {0}
+            cxx: g++
+          - os: macos-latest
+            shell: bash
+            cxx: g++-16
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install MinGW-w64 GCC
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            git
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+
+      - name: Install Homebrew GCC
+        if: runner.os == 'macOS'
+        run: brew install gcc@16
+
+      - name: Configure
+        run: |
+          ${{ matrix.cxx }} -dumpmachine
+          cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} \
+            -DCMAKE_BUILD_TYPE=Debug -DEZCFG_BUILD_EXAMPLES=ON
+
+      - name: Build
+        run: cmake --build build --parallel 2
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure --no-tests=error
+
+      - name: Run examples
+        run: |
+          set -e
+          ./build/examples/beat
+          ./build/examples/pipeline examples/pipeline.cfg
+          ./build/examples/tiles
+          ./build/examples/reload
