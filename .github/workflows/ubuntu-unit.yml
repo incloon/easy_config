@@ -23,7 +23,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DEZCFG_BUILD_EXAMPLES=ON
 
       - name: Build
         run: cmake --build build --parallel 2

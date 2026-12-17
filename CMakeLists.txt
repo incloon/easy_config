@@ -31,6 +31,11 @@ target_compile_options(interpreter INTERFACE -freflection)
 add_library(ezcfg::ezcfg ALIAS interpreter)
 
 if(PROJECT_IS_TOP_LEVEL)
+	option(EZCFG_BUILD_EXAMPLES "Build the easy_config examples" OFF)
+	if(EZCFG_BUILD_EXAMPLES)
+		add_subdirectory(examples)
+	endif()
+
 	include(CTest)
 	if(BUILD_TESTING)
 		add_subdirectory(tests)
