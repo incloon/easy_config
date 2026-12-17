@@ -1,30 +1,28 @@
-name: Windows and macOS
+name: Native GCC tests
 
 on:
-  push:
-    branches:
-      - CICD
+  workflow_call:
+    inputs:
+      runner:
+        required: true
+        type: string
+      cxx:
+        required: true
+        type: string
+      shell:
+        type: string
+        default: bash
 
 permissions:
   contents: read
 
 jobs:
   build-and-test:
-    name: GCC on ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            shell: msys2 {0}
-            cxx: g++
-          - os: macos-latest
-            shell: bash
-            cxx: g++-16
+    name: GCC on ${{ inputs.runner }}
+    runs-on: ${{ inputs.runner }}
     defaults:
       run:
-        shell: ${{ matrix.shell }}
+        shell: ${{ inputs.shell }}
 
     steps:
       - uses: actions/checkout@v7
@@ -48,10 +46,11 @@ jobs:
         run: brew install gcc@16
 
       - name: Configure
+        env:
+          CXX: ${{ inputs.cxx }}
         run: |
-          ${{ matrix.cxx }} -dumpmachine
-          cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} \
-            -DCMAKE_BUILD_TYPE=Debug -DEZCFG_BUILD_EXAMPLES=ON
+          "$CXX" -dumpmachine
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DEZCFG_BUILD_EXAMPLES=ON
 
       - name: Build
         run: cmake --build build --parallel 2

@@ -6,17 +6,20 @@
 #pragma once
 
 #include <fstream>
-#include <cerrno>
 #include <charconv>
-#include <clocale>
-#include <cmath>
-#include <cstdlib>
 #include <string_view>
-#include <type_traits>
 #include <limits>
 #include <string>
 #include <utility>
 #include <map>
+
+#if defined(__MINGW32__) && __LDBL_MANT_DIG__ > __DBL_MANT_DIG__
+#include <cerrno>
+#include <clocale>
+#include <cmath>
+#include <cstdlib>
+#include <type_traits>
+#endif
 
 #include <token_info.hpp>
 #include <error.hpp>

@@ -1,0 +1,19 @@
+name: macOS
+
+on:
+  push:
+    branches:
+      - main
+      - CICD
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    uses: ./.github/workflows/native-unit.yml
+    with:
+      runner: macos-latest
+      cxx: g++-16

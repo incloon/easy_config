@@ -1,0 +1,20 @@
+name: Windows
+
+on:
+  push:
+    branches:
+      - main
+      - CICD
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    uses: ./.github/workflows/native-unit.yml
+    with:
+      runner: windows-latest
+      cxx: g++
+      shell: msys2 {0}
