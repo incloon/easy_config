@@ -5,6 +5,7 @@
 [![C++26](https://img.shields.io/badge/C%2B%2B-26-00599C.svg)](https://en.cppreference.com/cpp/26)
 [![GCC 16.1+](https://img.shields.io/badge/GCC-16.1%2B%20--freflection-brightgreen.svg)](https://gcc.gnu.org/gcc-16/changes.html)
 [![Header-only](https://img.shields.io/badge/header--only-yes-brightgreen.svg)](include/)
+[![Run in Compiler Explorer](https://img.shields.io/badge/Compiler_Explorer-Run_online-2F8D46.svg?logo=compilerexplorer&logoColor=white)](https://godbolt.org/z/vhaMdnPzK)
 
 English | [中文](doc/README_Chinese.md) | [Run in Compiler Explorer](https://godbolt.org/z/vhaMdnPzK) | [Examples](examples/) | [Wiki](https://github.com/incloon/easy_config/wiki)
 
