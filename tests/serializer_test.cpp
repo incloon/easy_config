@@ -98,6 +98,7 @@ TEST_CASE("C++ serialization round-trips nested data with lossless literals")
 	CHECK(roundTrip('/') == '/');
 	CHECK(roundTrip(std::numeric_limits<float>::denorm_min()) == std::numeric_limits<float>::denorm_min());
 	CHECK(roundTrip(std::numeric_limits<double>::max()) == std::numeric_limits<double>::max());
+	CHECK(roundTrip(std::numeric_limits<long double>::max()) == std::numeric_limits<long double>::max());
 	CHECK(roundTrip(std::numeric_limits<long double>::denorm_min()) == std::numeric_limits<long double>::denorm_min());
 }
 

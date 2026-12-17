@@ -6,8 +6,13 @@
 #pragma once
 
 #include <fstream>
+#include <cerrno>
 #include <charconv>
+#include <clocale>
+#include <cmath>
+#include <cstdlib>
 #include <string_view>
+#include <type_traits>
 #include <limits>
 #include <string>
 #include <utility>
@@ -519,8 +524,37 @@ namespace ezcfg
 		}
 
 		template<class T>
-		void readFloat(std::string_view digits, std::chars_format format)
+		T readFloat(std::string_view digits, std::chars_format format)
 		{
+#if defined(__MINGW32__) && __LDBL_MANT_DIG__ > __DBL_MANT_DIG__
+			if constexpr (std::is_same_v<T, long double>)
+			{
+				// MinGW libstdc++ parses long double through double. strtold needs
+				// the original 0x prefix and the current locale's decimal point.
+				std::string localized;
+				std::string_view text = token_text;
+				const std::string_view point = std::localeconv()->decimal_point;
+				if (point != ".")
+				{
+					if (const auto dot = text.find('.'); dot != text.npos)
+					{
+						localized = token_text;
+						localized.replace(dot, 1, point);
+						text = localized;
+					}
+				}
+
+				const int saved_errno = errno;
+				char* end;
+				const auto value = std::strtold(text.data(), &end);
+				errno = saved_errno;
+				if (end != text.data() + text.size() - 1) // Stop before the L or l suffix.
+					lexError("Invalid floating-point literal");
+				// ERANGE also covers valid subnormals and underflow to zero.
+				if (!std::isfinite(value)) lexError("Floating-point literal out of range");
+				return value;
+			}
+#endif
 			T value;
 			const auto end = digits.data() + digits.size();
 			const auto result = std::from_chars(digits.data(), end, value, format);
@@ -532,8 +566,7 @@ namespace ezcfg
 					lexError("Floating-point literal out of range");
 				value = T{};
 			}
-			number = value;
-			current_token = Token::FLOAT;
+			return value;
 		}
 
 		void recognizeNum(bool dot = false)
@@ -599,10 +632,11 @@ namespace ezcfg
 			{
 				if (base == 16 && !exponent) lexError("Hexadecimal float requires a binary exponent");
 				const auto format = base == 16 ? std::chars_format::hex : std::chars_format::general;
-				if (suffix == "f" || suffix == "F") readFloat<float>(digits, format);
-				else if (suffix == "l" || suffix == "L") readFloat<long double>(digits, format);
-				else if (suffix.empty()) readFloat<double>(digits, format);
+				if (suffix == "f" || suffix == "F") number = readFloat<float>(digits, format);
+				else if (suffix == "l" || suffix == "L") number = readFloat<long double>(digits, format);
+				else if (suffix.empty()) number = readFloat<double>(digits, format);
 				else lexError("Invalid floating-point literal suffix");
+				current_token = Token::FLOAT;
 			}
 			else
 			{

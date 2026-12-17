@@ -57,6 +57,7 @@ TEST_CASE("numeric literals match compiler types and values")
 	COMPARE(0x1p4);
 	COMPARE(0x.8p-2f);
 	COMPARE(0x1.abcdefp12L);
+	COMPARE(0x1.0000'0000'0000'0002p+0L);
 	COMPARE(1.000000000000000001L);
 	COMPARE(-0.0L);
 }
@@ -140,7 +141,9 @@ TEST_CASE("floating literals round to zero on underflow without accepting overfl
 	compare("0x1.01p-150f", static_cast<float>(0x1.01p-150L));
 	compare(".00001e-99999", 0.0);
 	compare("-1e-999999999999999999999999L", -0.0L);
+	compare("-0x1p-99999L", -0.0L);
 	compare("0x0p999999999999999999999999L", 0.0L);
+	CHECK_THROWS_AS(ezcfg::Interpreter("0x1p99999L", false).parseExpression(), ezcfg::ParseError);
 	CHECK_THROWS_AS(ezcfg::Interpreter("0x1p99999", false).parseExpression(), ezcfg::ParseError);
 	CHECK_THROWS_AS(ezcfg::Interpreter(".01e999999999999999999999999f", false).parseExpression(), ezcfg::ParseError);
 }
